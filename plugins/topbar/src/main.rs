@@ -700,6 +700,7 @@ unsafe fn alt_tab(back: bool) {
             force_fg(sw);
         }
     } else {
+        SW_PT.set(Some(cursor()));
         SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() });
     }
     InvalidateRect(sw, null(), 0);
@@ -783,7 +784,11 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         // the pointer picks a card, a click switches to it, a middle click or × closes it, the wheel steps through
         WM_MOUSEMOVE => {
-            if opt(Opt::NoAltHover) != 0 || SW_PT.get().is_some_and(|p| p == cursor()) {
+            if opt(Opt::NoAltHover) != 0 || SW_PT.get().is_some_and(|(start_x, start_y)| {
+                let (x, y) = cursor();
+                let threshold = sc(4).max(1) as u32;
+                start_x.abs_diff(x) < threshold && start_y.abs_diff(y) < threshold
+            }) {
                 return 0;
             }
             SW_PT.set(None);
