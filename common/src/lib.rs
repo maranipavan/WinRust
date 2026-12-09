@@ -35,6 +35,10 @@ pub const DISK_TOOL_EXE: &str = "winrust-disk.exe";
 #[cfg(feature = "wlan")]
 pub mod wlan;
 
+/// Existing per-user File Explorer preferences shared with the bar settings.
+pub const EXPLORER_SINGLE_WINDOW: &str = r"rust-explorer\single-window";
+pub const EXPLORER_THEMED_MENU: &str = r"WinRust\desktop-menu-theme.txt";
+
 /// Console programs print the UI language, and Rust writes UTF-8: a console decodes those bytes with its output code page,
 /// which is 936 on a Chinese Windows, so every non-ASCII line would come out as noise. Switch this window's output code
 /// page to UTF-8. A pipe or a file is left alone: another program reads those bytes as UTF-8 anyway (rtaskmgr reads rs-du).

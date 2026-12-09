@@ -269,7 +269,7 @@ fn flip_marker(k: &Path) {
     if k.exists() { let _ = fs::remove_file(k); } else { if let Some(d) = k.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(k, "1"); }
 }
 /// One window, every folder a tab of it (#313).
-fn single_marker() -> PathBuf { mixed_marker().with_file_name("single-window") }
+fn single_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(winrust_common::EXPLORER_SINGLE_WINDOW) }
 fn mixed_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("rust-explorer").join("folders-mixed") }
 fn group_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\group-by-date") }
 static THUMBS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // thumbnail view: no headings
@@ -626,7 +626,7 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
 /// "Hide desktop icons" is a marker file, so it survives restarts.
 fn icons_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"WinRust\desktop-icons-hidden.txt") }
 fn small_marker() -> PathBuf { icons_marker().with_file_name("small-icons") }
-fn desktop_menu_theme() -> PathBuf { icons_marker().with_file_name("desktop-menu-theme.txt") }
+fn desktop_menu_theme() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(winrust_common::EXPLORER_THEMED_MENU) }
 fn desktop_scale_file() -> PathBuf { icons_marker().with_file_name("desktop-scale.txt") }
 fn desktop_scale() -> u32 {
     fs::read_to_string(desktop_scale_file()).ok().and_then(|s| s.trim().parse::<u32>().ok())

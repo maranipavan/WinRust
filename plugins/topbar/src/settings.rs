@@ -91,7 +91,7 @@ fn title() -> &'static str {
 }
 
 /// (glyph, name, what it holds) of each section, in order.
-fn sections() -> [(&'static str, &'static str, &'static str); 7] {
+fn sections() -> [(&'static str, &'static str, &'static str); 8] {
     [
         ("\u{E790}", t!("Тема и цвета", "Theme and colors", ja: "テーマと色", pt: "Tema e cores", zh: "主题与颜色"), t!("Готовый вид панели и окон и ваши цвета поверх него", "A ready-made look for the bar and windows, and your colors on top", ja: "バーとウィンドウのできあいの外観と、その上に適用する色", pt: "Uma aparência pronta para a barra e as janelas, e suas cores por cima", zh: "任务栏和窗口的现成外观，以及在其上的自定义颜色")),
         ("\u{E8F1}", t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观"), t!("Свои наборы на любое настроение", "Your own looks for any mood", ja: "気分に合わせたオリジナルの外観", pt: "Suas próprias aparências para qualquer humor", zh: "随心保存自己的外观")),
@@ -99,6 +99,7 @@ fn sections() -> [(&'static str, &'static str, &'static str); 7] {
         ("\u{E8A9}", t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮"), t!("Где они стоят и какие видны", "Where they sit and which are shown", ja: "ボタンの位置と表示するもの", pt: "Onde ficam e quais aparecem", zh: "按钮的位置以及显示哪些")),
         ("\u{E7F4}", t!("Окна и уведомления", "Windows and notifications", ja: "ウィンドウと通知", pt: "Janelas e notificações", zh: "窗口与通知"), t!("Как ведут себя окна, мониторы и уведомления", "How windows, monitors and notifications behave", ja: "ウィンドウ、モニター、通知の動作", pt: "Como janelas, monitores e notificações se comportam", zh: "窗口、显示器和通知的行为")),
         ("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言")),
+        ("\u{E713}", t!("Компоненты", "Components", ja: "コンポーネント", pt: "Componentes", zh: "组件"), t!("Параметры WinRust и проводника", "WinRust and file manager settings", ja: "WinRust とファイル管理の設定", pt: "Configurações do WinRust e de arquivos", zh: "WinRust 与文件管理器设置")),
         ("\u{E777}", t!("Сброс", "Reset", ja: "リセット", pt: "Restaurar", zh: "重置"), t!("Тема, цвета, панель. Сохранённые виды останутся", "Theme, colors, bar. Saved looks stay", ja: "テーマ、色、バー。保存した外観は残ります", pt: "Tema, cores, barra. As aparências salvas permanecem", zh: "主题、颜色、任务栏。已保存的外观保留")),
     ]
 }
@@ -348,6 +349,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             }));
             v
         }
+        6 => component_rows(),
         _ => vec![
             head(t!("По умолчанию", "Defaults", ja: "既定値", pt: "Padrões", zh: "默认值")),
             Row {
@@ -361,6 +363,43 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             },
         ],
     }
+}
+
+fn component_rows() -> Vec<Row> {
+    let mut rows = vec![];
+    if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+        for (label, rel) in [
+            (t!("Параметры WinRust", "WinRust Settings", ja: "WinRust 設定", pt: "Configurações WinRust", zh: "WinRust 设置"), r"rust-settings\rust-settings.exe"),
+            (t!("Управление установленными компонентами", "Manage installed components", ja: "インストール済みのコンポーネントを管理", pt: "Gerenciar componentes instalados", zh: "管理已安装的组件"), r"WinRust\WinRust.exe"),
+        ] {
+            let exe = pf.join(rel);
+            if exe.is_file() {
+                rows.push(Row::new(label, Kind::Action, move |_| unsafe {
+                    ShellExecuteW(WIN.get(), null(), wide(&exe.to_string_lossy()).as_ptr(), null(), null(), SW_SHOWNORMAL);
+                }));
+            }
+        }
+    }
+    if let Some(profile) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        rows.push(head(t!("Проводник", "File manager", ja: "ファイル管理", pt: "Gerenciador de arquivos", zh: "文件管理器")));
+        for (label, setting) in [
+            (t!("Все папки в одном окне", "All folders in one window", ja: "すべてのフォルダーを一つのウィンドウに", pt: "Todas as pastas em uma janela", zh: "所有文件夹使用同一窗口"), i18n::EXPLORER_SINGLE_WINDOW),
+            (t!("Стиль WinRust для меню значков", "Use WinRust theme for desktop icon menus", ja: "デスクトップアイコンに WinRust メニューを使用", pt: "Usar tema WinRust nos menus dos ícones", zh: "桌面图标菜单使用 WinRust 主题"), i18n::EXPLORER_THEMED_MENU),
+        ] {
+            let path = profile.join(setting);
+            rows.push(toggle(label, path.exists(), move || {
+                let result = if path.exists() {
+                    std::fs::remove_file(&path)
+                } else {
+                    std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, "1"))
+                };
+                if let Err(error) = result {
+                    unsafe { MessageBoxW(WIN.get(), wide(&error.to_string()).as_ptr(), wide(label).as_ptr(), MB_ICONWARNING); }
+                }
+            }));
+        }
+    }
+    rows
 }
 
 /// One colour of the look, from the Windows colour dialog.
