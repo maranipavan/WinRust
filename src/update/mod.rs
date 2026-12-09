@@ -45,7 +45,8 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "topbar.exe" | "reshell.exe" => vec![bar_dir().join(name)],
         "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)],
         "rs-shell.exe" => vec![rx_dir().join(name)],
-        "wiztree.exe" | "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
+        i18n::DISK_TOOL_EXE => vec![wz_dir().join(name)],
+        "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
         _ => vec![],
     }
 }

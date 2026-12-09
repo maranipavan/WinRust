@@ -4,7 +4,7 @@ use crate::*;
 // ---------- wiztree, photoview, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
 
 pub(crate) fn wz_dir() -> PathBuf {
-    program_files().join("wiztree")
+    program_files().join(i18n::DISK_TOOL_DIR)
 }
 
 pub(crate) fn pv_dir() -> PathBuf {
@@ -92,11 +92,58 @@ pub(crate) fn files_uninstall() -> Result<(), String> {
 }
 
 pub(crate) fn wz_install() -> Result<(), String> {
-    tool_install("wiztree.exe", &wz_dir(), Some("WinRust Disk"))
+    with_payload(&[i18n::DISK_TOOL_EXE], |payload| {
+        let dir = wz_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dst = dir.join(i18n::DISK_TOOL_EXE);
+        put(&payload.join(i18n::DISK_TOOL_EXE), &dst)?;
+        soft("WinRust Disk", shortcut(&start_lnk("WinRust Disk"), &dst, ""));
+        Ok(())
+    })
 }
 
 pub(crate) fn wz_uninstall() -> Result<(), String> {
-    tool_remove("wiztree.exe", &wz_dir(), Some("WinRust Disk"))
+    remove_disk_files(&wz_dir())?;
+    let _ = fs::remove_file(start_lnk("WinRust Disk"));
+    Ok(())
+}
+
+// Historical versions shared a path with a third-party program. Ownership there is ambiguous.
+fn remove_disk_files(dir: &Path) -> Result<(), String> {
+    let exe = dir.join(i18n::DISK_TOOL_EXE);
+    if let Err(e) = super::retry_file_operation(|| fs::remove_file(&exe))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("{}: {e}", exe.display()));
+    }
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => Ok(()),
+        Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_preserves_neighbouring_and_extra_files() {
+        let root = std::env::temp_dir().join(format!("winrust-disk-test-{}", std::process::id()));
+        let legacy = root.join("WizTree");
+        let private = root.join(i18n::DISK_TOOL_DIR);
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&private).unwrap();
+        fs::write(legacy.join("WizTree.exe"), b"third party").unwrap();
+        fs::write(private.join("notes"), b"keep").unwrap();
+        fs::write(private.join(i18n::DISK_TOOL_EXE), b"owned").unwrap();
+        remove_disk_files(&private).unwrap();
+        remove_disk_files(&private).unwrap();
+        assert!(!private.join(i18n::DISK_TOOL_EXE).exists());
+        assert_eq!(fs::read(private.join("notes")).unwrap(), b"keep");
+        assert_eq!(fs::read(legacy.join("WizTree.exe")).unwrap(), b"third party");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 pub(crate) const PV_EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"]; // keep in step with photoview's EXTS

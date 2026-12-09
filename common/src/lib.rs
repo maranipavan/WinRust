@@ -28,6 +28,10 @@ pub mod settings;
 pub mod style;
 pub mod svc;
 pub mod wallpaper;
+
+/// WinRust Disk has its own directory alongside third-party disk utilities.
+pub const DISK_TOOL_DIR: &str = "winrust-disk";
+pub const DISK_TOOL_EXE: &str = "winrust-disk.exe";
 #[cfg(feature = "wlan")]
 pub mod wlan;
 
