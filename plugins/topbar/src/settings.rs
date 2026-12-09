@@ -189,6 +189,14 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 st::reset_custom();
                 relook(false);
             }));
+            v.push(Row::new(t!("Выбрать значок Пуска", "Choose Start icon", ja: "スタートアイコンを選択", pt: "Escolher ícone de Iniciar", zh: "选择开始图标"), Kind::Action, |_| {
+                if let Err(e) = start_icon::choose(WIN.get()) { MessageBoxW(WIN.get(), wide(&e.to_string()).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING); }
+            }));
+            if start_icon::custom() {
+                v.push(Row::new(t!("Вернуть значок Пуска", "Restore default Start icon", ja: "既定のスタートアイコンに戻す", pt: "Restaurar ícone padrão de Iniciar", zh: "还原默认开始图标"), Kind::Action, |_| {
+                    if let Err(e) = start_icon::reset() { MessageBoxW(WIN.get(), wide(&e.to_string()).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING); }
+                }));
+            }
             v.push(head(t!("Шрифт", "Font", ja: "フォント", pt: "Fonte", zh: "字体")));
             v.push(Row::new(t!("Выбрать шрифт интерфейса", "Choose UI font", ja: "UI フォントを選択", pt: "Escolher fonte da interface", zh: "选择界面字体"), Kind::Action, |_| pick_font()).hint(st::user_font().unwrap_or_else(|| st::ui_face().into())));
             if st::user_font().is_some() {
@@ -361,6 +369,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 confirm: true,
                 ..Row::new(t!("Сбросить всё по умолчанию", "Reset everything to defaults", ja: "すべて初期設定に戻す", pt: "Restaurar tudo ao padrão", zh: "将所有设置恢复默认"), Kind::Danger, |_| {
                     i18n::style::reset_all();
+                    let _ = start_icon::reset();
                     crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
                     crate::refresh_button_mode();
                     relook(true);
