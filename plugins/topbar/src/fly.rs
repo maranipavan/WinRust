@@ -987,6 +987,7 @@ pub struct MItem {
     pub icon: HICON,
     pub close_target: Option<HWND>,
     pub label: String,
+    pub access_key: &'static str,
     pub hint: std::borrow::Cow<'static, str>,
     pub on: bool,
     pub danger: bool,
@@ -995,7 +996,15 @@ pub struct MItem {
 
 impl MItem {
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), close_target: None, label: label.into(), hint: "".into(), on: false, danger: false, sep: false }
+        MItem { icon: null_mut(), close_target: None, access_key: "", label: label.into(), hint: "".into(), on: false, danger: false, sep: false }
+    }
+    pub fn access_key(mut self, key: &'static str) -> Self {
+        self.label = mnemonic_label(&self.label, key);
+        self.access_key = key;
+        if key.len() > 1 {
+            self.hint = key.to_ascii_uppercase().into();
+        }
+        self
     }
     pub fn hint(mut self, h: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         self.hint = h.into();
@@ -1020,7 +1029,7 @@ thread_local! {
     static MITEMS: RefCell<Vec<MItem>> = const { RefCell::new(Vec::new()) };
     static MHEAD: RefCell<Option<(HICON, &'static str, String, String)>> = const { RefCell::new(None) }; // icon (or a glyph when null), title, subtitle
     static MPICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
-    static MKEYS: RefCell<(String, &'static [&'static str])> = const { RefCell::new((String::new(), &[])) };
+    static MENU_PREFIX: RefCell<String> = const { RefCell::new(String::new()) };
 }
 const MW: i32 = 272; // menu width
 const MROW: i32 = 38;
@@ -1035,7 +1044,7 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
-    MKEYS.set((String::new(), &[]));
+    MENU_PREFIX.set(String::new());
     MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 }); // along a side bar it holds the anchor y
     toggle(Kind::Menu);
 }
@@ -1052,15 +1061,17 @@ unsafe fn close_menu_window(row: u8) -> bool {
     }
 }
 
-/// Letters that pick an item of the menu just opened, by its index ("" = none, two letters = typed one after the other).
-pub fn menu_keys(keys: &'static [&'static str]) {
-    // shown after the name: the letters were there but nothing told which (#321)
-    MITEMS.with_borrow_mut(|items| {
-        for (it, k) in items.iter_mut().zip(keys).filter(|(_, k)| !k.is_empty()) {
-            it.label += &format!(" ({})", k.to_uppercase());
+/// Win32 draws the character after & underlined. Preserve literal ampersands in translations.
+fn mnemonic_label(label: &str, key: &str) -> String {
+    let mut text = label.replace('&', "&&");
+    if let Some(last) = key.chars().last() {
+        if let Some((index, _)) = text.char_indices().find(|(_, c)| c.eq_ignore_ascii_case(&last)) {
+            text.insert(index, '&');
+        } else {
+            text.push_str(&format!(" (&{})", last.to_ascii_uppercase()));
         }
-    });
-    MKEYS.set((String::new(), keys));
+    }
+    text
 }
 
 /// (top, bottom) of each menu item in logical px, and the panel height.
@@ -2047,7 +2058,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
                     }
                     SelectObject(dc, f_txt);
-                    text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..*rc }, if it.on { pal().accent } else { col }, DT_LEFT);
+                    let mut bounds = RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=3 => sc(30), _ => sc(96) }, ..*rc };
+                    let color = if it.on { pal().accent } else { col };
+                    if it.access_key.is_empty() {
+                        text(dc, &it.label, bounds, color, DT_LEFT);
+                    } else {
+                        SetTextColor(dc, color);
+                        DrawTextW(dc, wide(&it.label).as_ptr(), -1, &mut bounds, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                    }
                 }
             });
         }
@@ -2364,14 +2382,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             } else if k == Kind::Menu {
                 let ch: String = char::from_u32(c).into_iter().flat_map(char::to_lowercase).collect();
-                let hit = MKEYS.with_borrow_mut(|(typed, keys)| {
-                    typed.push_str(&if ch.is_ascii() { ch } else { flip_layout(&ch) });
-                    let hit = keys.iter().position(|k| *k == typed.as_str());
-                    if !keys.iter().any(|k| k.starts_with(typed.as_str())) {
+                let hit = MENU_PREFIX.with_borrow_mut(|typed| MITEMS.with_borrow(|items| {
+                    typed.push_str(&ch);
+                    let hit = items.iter().position(|item| item.access_key == typed.as_str() && !item.access_key.is_empty());
+                    if hit.is_some() || !items.iter().any(|item| item.access_key.starts_with(typed.as_str())) {
                         typed.clear();
                     }
                     hit
-                });
+                }));
                 if let Some(i) = hit {
                     close();
                     if let Some(pick) = MPICK.take() {
@@ -2415,6 +2433,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 
 #[cfg(test)]
 mod tile_glide_tests {
+    #[test]
+    fn access_keys_mark_the_translated_label_and_escape_ampersands() {
+        assert_eq!(mnemonic_label("Shut down", "uu"), "Sh&ut down");
+        assert_eq!(mnemonic_label("A & B", "b"), "A && &B");
+        assert_eq!(mnemonic_label("设置", "n"), "设置 (&N)");
+    }
+
     #[test]
     fn glides_reach_their_place() {
         let mut x = 0.0;
