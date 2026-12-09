@@ -71,3 +71,7 @@ path = "src/install/explorer/dword_snapshot.rs"
 [[test]]
 name = "explorer-service-state"
 path = "src/install/explorer/service_state.rs"
+
+[[test]]
+name = "install-file-retry"
+path = "src/install/retry.rs"

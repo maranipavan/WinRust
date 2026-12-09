@@ -3,6 +3,8 @@
 use crate::*;
 mod explorer;
 mod journal;
+mod retry;
+use retry::retry_file_operation;
 mod search;
 mod session;
 mod taskmgr;
@@ -57,17 +59,8 @@ pub(crate) fn log(s: &str) {
     }
 }
 
-/// Copies over an exe that was just killed: taskkill returns before Windows (or an antivirus scan) releases the file, so retry ~6 s.
 pub(crate) fn put(src: &Path, dst: &Path) -> Result<(), String> {
-    let mut r = fs::copy(src, dst).map(|_| ());
-    for _ in 0..30 {
-        if !matches!(&r, Err(e) if e.raw_os_error() == Some(32) || e.raw_os_error() == Some(5)) {
-            break;
-        }
-        thread::sleep(std::time::Duration::from_millis(200));
-        r = fs::copy(src, dst).map(|_| ());
-    }
-    r.map_err(|e| format!("{}: {e}", dst.display()))
+    retry_file_operation(|| fs::copy(src, dst)).map(|_| ()).map_err(|e| format!("{}: {e}", dst.display()))
 }
 
 pub(crate) fn reg_dword(key: &str, name: &str) -> Option<u32> {
