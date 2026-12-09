@@ -521,28 +521,28 @@ fn set_brightness(v: i32) {
 /// Runs `f` for every Wi-Fi adapter with one open WLAN handle.
 unsafe fn for_each_wlan(mut f: impl FnMut(HANDLE, &windows_sys::core::GUID)) {
     let (mut h, mut ver) = (null_mut(), 0u32);
-    if WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
+    if winrust_common::wlan::WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
         return;
     }
     let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
-    if WlanEnumInterfaces(h, null(), &mut list) == 0 {
+    if winrust_common::wlan::WlanEnumInterfaces(h, null(), &mut list) == 0 {
         let l = &*list;
         for i in 0..l.dwNumberOfItems as usize {
             f(h, &(*l.InterfaceInfo.as_ptr().add(i)).InterfaceGuid);
         }
-        WlanFreeMemory(list as *const _);
+        winrust_common::wlan::WlanFreeMemory(list as *const _);
     }
-    WlanCloseHandle(h, null());
+    winrust_common::wlan::WlanCloseHandle(h, null());
 }
 
 /// Runs `f` with an open WLAN handle for the adapter `g`.
 unsafe fn with_iface<T>(g: &windows_sys::core::GUID, f: impl FnOnce(HANDLE, &windows_sys::core::GUID) -> T) -> Option<T> {
     let (mut h, mut ver) = (null_mut(), 0u32);
-    if WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
+    if winrust_common::wlan::WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
         return None;
     }
     let r = f(h, g);
-    WlanCloseHandle(h, null());
+    winrust_common::wlan::WlanCloseHandle(h, null());
     Some(r)
 }
 
@@ -554,7 +554,7 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Net>, Option<
     {
         let mut out: Vec<Net> = Vec::new();
         let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = null_mut();
-        let err = WlanGetAvailableNetworkList(h, g, 0, null(), &mut list);
+        let err = winrust_common::wlan::WlanGetAvailableNetworkList(h, g, 0, null(), &mut list);
         NO_ACCESS.store(err == ERROR_ACCESS_DENIED, Relaxed);
         if err == 0 {
             let l = &*list;
@@ -572,16 +572,16 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Net>, Option<
                     None => out.push(net),
                 }
             }
-            WlanFreeMemory(list as *const _);
+            winrust_common::wlan::WlanFreeMemory(list as *const _);
         }
         out.sort_by_key(|n| (!n.connected, -n.q));
         let (mut size, mut data) = (0u32, null_mut());
-        let conn = (WlanQueryInterface(h, g, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0).then(|| {
+        let conn = (winrust_common::wlan::WlanQueryInterface(h, g, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0).then(|| {
             let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
             let a = &at.wlanAssociationAttributes;
             let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]).to_string();
             let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm as i32, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType as i32) };
-            WlanFreeMemory(data);
+            winrust_common::wlan::WlanFreeMemory(data);
             c
         });
         // the network we are on can be missing from the scan list (hidden / not rescanned yet): show it anyway
@@ -642,7 +642,7 @@ unsafe fn forget(ssid: &str) {
     let Some(p) = NETS.with_borrow(|n| n.iter().find(|n| n.ssid == ssid).and_then(|n| n.profile.clone())) else { return };
     let w = wide(&p);
     let mut ok = false;
-    for_each_wlan(|h, g| ok |= WlanDeleteProfile(h, g, w.as_ptr(), null()) == 0);
+    for_each_wlan(|h, g| ok |= winrust_common::wlan::WlanDeleteProfile(h, g, w.as_ptr(), null()) == 0);
     NOTE.set(if ok { tf!("Сеть «{ssid}» забыта", "Forgot “{ssid}”", ja: "「{ssid}」を削除しました", pt: "“{ssid}” esquecida", zh: "已忘记“{ssid}”") } else { tf!("Не удалось забыть «{ssid}»", "Could not forget “{ssid}”", ja: "「{ssid}」を削除できませんでした", pt: "Não foi possível esquecer “{ssid}”", zh: "无法忘记“{ssid}”") });
     read_nets();
 }
@@ -651,7 +651,7 @@ unsafe fn wifi_connect(profile: &str, g: &windows_sys::core::GUID) {
     let p = wide(profile);
     with_iface(g, |h, g| {
         let params = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: p.as_ptr(), pDot11Ssid: null_mut(), pDesiredBssidList: null_mut(), dot11BssType: dot11_BSS_type_any, dwFlags: 0 };
-        WlanConnect(h, g, &params, null());
+        winrust_common::wlan::WlanConnect(h, g, &params, null());
     });
 }
 
@@ -676,7 +676,7 @@ unsafe fn wifi_join(n: &Net, pass: &str) {
     let xml = format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{sec}</security></MSM></WLANProfile>");
     let x = wide(&xml);
     let mut reason = 0u32;
-    let ok = with_iface(&n.g, |h, g| WlanSetProfile(h, g, 0, x.as_ptr(), null(), 1, null_mut(), &mut reason) == 0).unwrap_or(false);
+    let ok = with_iface(&n.g, |h, g| winrust_common::wlan::WlanSetProfile(h, g, 0, x.as_ptr(), null(), 1, null_mut(), &mut reason) == 0).unwrap_or(false);
     if ok {
         wifi_connect(&n.ssid, &n.g);
         start_connecting(&n.ssid);
@@ -1237,7 +1237,7 @@ pub fn toggle(k: Kind) {
         CAL.set((t.wYear as i32, t.wMonth as i32));
         match k {
             Kind::Wifi => {
-                for_each_wlan(|h, g| _ = WlanScan(h, g, null(), null(), null()));
+                for_each_wlan(|h, g| _ = winrust_common::wlan::WlanScan(h, g, null(), null(), null()));
                 read_nets();
             }
             Kind::Quick => {
@@ -1304,7 +1304,7 @@ unsafe fn wifi_radio(on: bool) {
 unsafe fn wifi_radio_wlan(on: bool) {
     for_each_wlan(|h, g| {
         let s = WLAN_PHY_RADIO_STATE { dwPhyIndex: 0, dot11SoftwareRadioState: if on { dot11_radio_state_on } else { dot11_radio_state_off }, dot11HardwareRadioState: dot11_radio_state_on };
-        WlanSetInterface(h, g, wlan_intf_opcode_radio_state, size_of::<WLAN_PHY_RADIO_STATE>() as u32, &s as *const _ as *const _, null());
+        winrust_common::wlan::WlanSetInterface(h, g, wlan_intf_opcode_radio_state, size_of::<WLAN_PHY_RADIO_STATE>() as u32, &s as *const _ as *const _, null());
     });
 }
 
@@ -1492,7 +1492,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::NetOff => {
-            for_each_wlan(|h, g| _ = WlanDisconnect(h, g, null()));
+            for_each_wlan(|h, g| _ = winrust_common::wlan::WlanDisconnect(h, g, null()));
             NOTE.set(t!("Отключено", "Disconnected", ja: "切断", pt: "Desconectado", zh: "已断开").into());
         }
         Act::Ctx(j) => {

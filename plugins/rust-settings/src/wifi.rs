@@ -101,23 +101,23 @@ struct Client(HANDLE);
 
 impl Drop for Client {
     fn drop(&mut self) {
-        unsafe { WlanCloseHandle(self.0, null()) };
+        unsafe { winrust_common::wlan::WlanCloseHandle(self.0, null()) };
     }
 }
 
 /// A WLAN handle and the GUIDs of all Wi-Fi adapters (None without any).
 fn open_all() -> Option<(Client, Vec<GUID>)> {
     let (mut ver, mut h) = (0u32, null_mut());
-    if unsafe { WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } != 0 {
+    if unsafe { winrust_common::wlan::WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } != 0 {
         return None;
     }
     let c = Client(h);
     let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
-    if unsafe { WlanEnumInterfaces(h, null(), &mut list) } != 0 || list.is_null() {
+    if unsafe { winrust_common::wlan::WlanEnumInterfaces(h, null(), &mut list) } != 0 || list.is_null() {
         return None;
     }
     let guids: Vec<GUID> = unsafe { std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), (*list).dwNumberOfItems as usize).iter().map(|i| i.InterfaceGuid).collect() };
-    unsafe { WlanFreeMemory(list as _) };
+    unsafe { winrust_common::wlan::WlanFreeMemory(list as _) };
     (!guids.is_empty()).then_some((c, guids))
 }
 
@@ -157,7 +157,7 @@ fn tidy(v: Vec<Net>) -> Vec<Net> {
 pub fn scan() {
     if let Some((c, guids)) = open_all() {
         for g in guids {
-            unsafe { WlanScan(c.0, &g, null(), null(), null()) };
+            unsafe { winrust_common::wlan::WlanScan(c.0, &g, null(), null(), null()) };
         }
     }
 }
@@ -171,7 +171,7 @@ pub fn list() -> Vec<Net> {
     let mut out = vec![];
     for guid in guids {
         let mut nl: *mut WLAN_AVAILABLE_NETWORK_LIST = null_mut();
-        let err = unsafe { WlanGetAvailableNetworkList(c.0, &guid, 0, null(), &mut nl) };
+        let err = unsafe { winrust_common::wlan::WlanGetAvailableNetworkList(c.0, &guid, 0, null(), &mut nl) };
         DENIED.store(err == 5, std::sync::atomic::Ordering::Relaxed); // ERROR_ACCESS_DENIED
         if err != 0 || nl.is_null() {
             continue;
@@ -190,7 +190,7 @@ pub fn list() -> Vec<Net> {
                 iface: guid,
             }
         }));
-        unsafe { WlanFreeMemory(nl as _) };
+        unsafe { winrust_common::wlan::WlanFreeMemory(nl as _) };
     }
     tidy(out)
 }
@@ -201,7 +201,7 @@ pub fn radio() -> Option<(bool, bool)> {
     let (mut soft, mut hard, mut any) = (false, true, false);
     for guid in guids {
         let (mut n, mut p, mut ty) = (0u32, null_mut(), 0);
-        if unsafe { WlanQueryInterface(c.0, &guid, wlan_intf_opcode_radio_state, null(), &mut n, &mut p, &mut ty) } != 0 || p.is_null() {
+        if unsafe { winrust_common::wlan::WlanQueryInterface(c.0, &guid, wlan_intf_opcode_radio_state, null(), &mut n, &mut p, &mut ty) } != 0 || p.is_null() {
             continue;
         }
         let st = unsafe { &*(p as *const WLAN_RADIO_STATE) };
@@ -209,7 +209,7 @@ pub fn radio() -> Option<(bool, bool)> {
         soft |= phys.iter().any(|x| x.dot11SoftwareRadioState == dot11_radio_state_on);
         hard &= phys.iter().all(|x| x.dot11HardwareRadioState == dot11_radio_state_on);
         any = true;
-        unsafe { WlanFreeMemory(p) };
+        unsafe { winrust_common::wlan::WlanFreeMemory(p) };
     }
     any.then_some((soft, hard))
 }
@@ -231,22 +231,22 @@ pub fn connect(profile: &str, guid: &GUID) -> bool {
     let Some((c, _)) = open_all() else { return false };
     let name = wide(profile);
     let p = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: name.as_ptr(), pDot11Ssid: null_mut(), pDesiredBssidList: null_mut(), dot11BssType: dot11_BSS_type_infrastructure, dwFlags: 0 };
-    unsafe { WlanConnect(c.0, guid, &p, null()) == 0 }
+    unsafe { winrust_common::wlan::WlanConnect(c.0, guid, &p, null()) == 0 }
 }
 
 pub fn disconnect() -> bool {
-    open_all().is_some_and(|(c, guids)| guids.iter().fold(false, |any, g| unsafe { WlanDisconnect(c.0, g, null()) == 0 } || any))
+    open_all().is_some_and(|(c, guids)| guids.iter().fold(false, |any, g| unsafe { winrust_common::wlan::WlanDisconnect(c.0, g, null()) == 0 } || any))
 }
 
 /// Deletes a saved profile (Windows forgets the password; a connected network drops).
 pub fn forget(profile: &str) -> bool {
-    open_all().is_some_and(|(c, guids)| guids.iter().fold(false, |any, g| unsafe { WlanDeleteProfile(c.0, g, wide(profile).as_ptr(), null()) == 0 } || any))
+    open_all().is_some_and(|(c, guids)| guids.iter().fold(false, |any, g| unsafe { winrust_common::wlan::WlanDeleteProfile(c.0, g, wide(profile).as_ptr(), null()) == 0 } || any))
 }
 
 /// Windows' own (localized) text for a WLAN reason code.
 pub fn reason_text(code: u32) -> String {
     let mut buf = [0u16; 512];
-    if unsafe { WlanReasonCodeToString(code, buf.len() as u32, buf.as_mut_ptr(), null()) } == 0 {
+    if unsafe { winrust_common::wlan::WlanReasonCodeToString(code, buf.len() as u32, buf.as_mut_ptr(), null()) } == 0 {
         let s = utf16(&buf);
         if !s.is_empty() {
             return s;
@@ -284,7 +284,7 @@ pub fn add_and_connect(ssid: &str, raw: &[u8], sec: Sec, key: &str, hidden: bool
     let Some((c, guid)) = pick(iface) else { return Err(t!("Нет адаптера Wi-Fi", "No Wi-Fi adapter", ja: "Wi-Fi アダプターがありません", pt: "Sem adaptador Wi-Fi", zh: "没有 Wi-Fi 适配器").into()) };
     let mut xml = wide(&profile_xml(ssid, raw, sec, key, kt, hidden));
     let mut reason = 0u32;
-    let rc = unsafe { WlanSetProfile(c.0, &guid, 0, xml.as_ptr(), null(), 1, null(), &mut reason) };
+    let rc = unsafe { winrust_common::wlan::WlanSetProfile(c.0, &guid, 0, xml.as_ptr(), null(), 1, null(), &mut reason) };
     xml.iter_mut().for_each(|w| *w = 0); // the password is in there: not left in freed memory
     if rc != 0 {
         return Err(if rc == ERROR_ACCESS_DENIED { t!("Windows запретила сохранять сети (политика)", "Windows refused to save networks (policy)", ja: "Windows がネットワークの保存を拒否しました (ポリシー)", pt: "O Windows recusou salvar redes (política)", zh: "Windows 拒绝保存网络（策略限制）").into() } else { tf!("Профиль не принят: {}", "Profile rejected: {}", ja: "プロファイルが受け付けられませんでした: {}", pt: "Perfil rejeitado: {}", zh: "配置文件被拒绝：{}", reason_text(reason)) });
@@ -330,12 +330,12 @@ pub fn add_eap_and_connect(ssid: &str, raw: &[u8], auth: &str, user: &str, pass:
     let Some((c, guid)) = pick(iface) else { return Err(t!("Нет адаптера Wi-Fi", "No Wi-Fi adapter", ja: "Wi-Fi アダプターがありません", pt: "Sem adaptador Wi-Fi", zh: "没有 Wi-Fi 适配器").into()) };
     let xml = wide(&eap_profile_xml(ssid, raw, auth, hidden));
     let mut reason = 0u32;
-    let rc = unsafe { WlanSetProfile(c.0, &guid, 0, xml.as_ptr(), null(), 1, null(), &mut reason) };
+    let rc = unsafe { winrust_common::wlan::WlanSetProfile(c.0, &guid, 0, xml.as_ptr(), null(), 1, null(), &mut reason) };
     if rc != 0 {
         return Err(if rc == ERROR_ACCESS_DENIED { t!("Windows запретила сохранять сети (политика)", "Windows refused to save networks (policy)", ja: "Windows がネットワークの保存を拒否しました (ポリシー)", pt: "O Windows recusou salvar redes (política)", zh: "Windows 拒绝保存网络（策略限制）").into() } else { tf!("Профиль не принят: {}", "Profile rejected: {}", ja: "プロファイルが受け付けられませんでした: {}", pt: "Perfil rejeitado: {}", zh: "配置文件被拒绝：{}", reason_text(reason)) });
     }
     let mut creds = wide(&eap_user_xml(user, pass));
-    let rc = unsafe { WlanSetProfileEapXmlUserData(c.0, &guid, wide(ssid).as_ptr(), 0, creds.as_ptr(), null()) };
+    let rc = unsafe { winrust_common::wlan::WlanSetProfileEapXmlUserData(c.0, &guid, wide(ssid).as_ptr(), 0, creds.as_ptr(), null()) };
     creds.fill(0); // the password is in there: not left in freed memory
     if rc != 0 {
         forget(ssid);
@@ -370,8 +370,8 @@ unsafe extern "system" fn on_event(d: *mut L2_NOTIFICATION_DATA, ctx: *mut core:
 /// Sends the window WLAN events for as long as the process lives (the handle is kept open on purpose).
 pub fn watch(hwnd: HWND) {
     let (mut ver, mut h) = (0u32, null_mut());
-    if unsafe { WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } == 0 {
-        unsafe { WlanRegisterNotification(h, WLAN_NOTIFICATION_SOURCE_ACM, 1, Some(on_event), hwnd as _, null(), null_mut()) };
+    if unsafe { winrust_common::wlan::WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } == 0 {
+        unsafe { winrust_common::wlan::WlanRegisterNotification(h, WLAN_NOTIFICATION_SOURCE_ACM, 1, Some(on_event), hwnd as _, null(), null_mut()) };
     }
 }
 
