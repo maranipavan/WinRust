@@ -386,19 +386,21 @@ fn rename_new(name: Option<String>) {
 }
 
 /// Pastes what is on the system clipboard (files copied or cut here or in any other file manager).
-/// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
-/// same drive (a rename), shell items, and folders that need elevation go through the shell.
+/// Collision-free copies use the background copier. The shell handles moves and conflict prompts.
 fn paste(h: HWND, dir: &PathBuf) {
     if zipx::split_zip(dir).is_some() { return; } // an archive is read-only here
     // shortcut: "cut" on a phone pastes as a copy, the originals stay
     let Some((paths, cut)) = sh::clip_get() else { let _ = sh::paste_items(h, dir); return };
-    let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
+    let fast = !cut && jobs::can_fast_copy(&paths, dir) && jobs::writable(dir);
     if fast && !jobs::busy() {
-        jobs::copy(h as isize, paths, dir.clone(), cut);
+        jobs::copy(h as isize, paths, dir.clone());
     } else {
-        let _ = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir);
+        if let Err(e) = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir) {
+            warn(h, &e.to_string());
+        } else if cut && paths.iter().all(|p| fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)) {
+            sh::clip_clear();
+        }
     }
-    if cut { sh::clip_clear(); }
 }
 
 const MENU_ZIP: u32 = 0x9001;
@@ -1423,7 +1425,7 @@ mod sh {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
-            fo.SetOperationFlags(FOF_RENAMEONCOLLISION)?;
+            fo.SetOperationFlags(FOF_ALLOWUNDO)?;
             fo.CopyItems(&OleGetClipboard()?, &item(to)?)?;
             fo.PerformOperations()
         }
@@ -1434,7 +1436,7 @@ mod sh {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
-            fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_RENAMEONCOLLISION })?;
+            fo.SetOperationFlags(FOF_ALLOWUNDO)?;
             let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
             for p in from {
                 let it = item(p)?;
