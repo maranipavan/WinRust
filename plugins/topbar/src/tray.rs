@@ -45,7 +45,7 @@ fn own_icon(guid: &[u8; 16]) -> bool {
 
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
-pub(crate) unsafe fn tray_msg(d: &[u8]) {
+unsafe fn tray_msg(d: &[u8; 964]) {
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
@@ -148,9 +148,12 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         return 0;
     }
     if msg == WM_COPYDATA {
-        let c = &*(lp as *const Cds);
-        if c.dw == 1 && c.cb >= 964 {
-            tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
+        let Some(c) = (lp as *const Cds).as_ref() else { return 0 };
+        if c.dw == 1 {
+            if c.cb < 964 || c.p.is_null() {
+                return 0;
+            }
+            tray_msg(&*c.p.cast::<[u8; 964]>());
             let bar = BAR.load(Relaxed) as HWND;
             if !bar.is_null() {
                 InvalidateRect(bar, null(), 0);
@@ -162,8 +165,11 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
             second::invalidate();
             return 1;
         }
-        if c.dw == 3 && c.cb >= 40 {
-            if let Some(r) = icon_rect(std::slice::from_raw_parts(c.p, c.cb as usize)) {
+        if c.dw == 3 {
+            if c.cb < 40 || c.p.is_null() {
+                return 0;
+            }
+            if let Some(r) = icon_rect(std::slice::from_raw_parts(c.p, 40)) {
                 return r;
             }
         }
