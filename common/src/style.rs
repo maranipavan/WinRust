@@ -471,6 +471,7 @@ pub fn save_themes(t: &[Theme]) {
 
 /// Everything the bar settings window sets, back to how a fresh install looks (the saved templates stay).
 pub fn reset_all() {
+    let _ = set_user_font(None);
     set_side(Side::Bottom);
     set_bar_size(1);
     set_icon_size(60);
@@ -588,8 +589,35 @@ pub fn sans_face() -> &'static str {
     F.get_or_init(|| if font_file("SegUIVar.ttf") { "Segoe UI Variable Text" } else { "Segoe UI" })
 }
 
+fn user_font_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join(r"WinRust\ui-font.txt"))
+}
+
+pub fn user_font() -> Option<String> {
+    let face = std::fs::read_to_string(user_font_file()?).ok()?;
+    let face = face.trim();
+    (!face.is_empty() && face.encode_utf16().count() < 32 && !face.chars().any(char::is_control)).then(|| face.to_owned())
+}
+
+pub fn set_user_font(face: Option<&str>) -> std::io::Result<()> {
+    let path = user_font_file().ok_or_else(|| std::io::Error::other("APPDATA is unavailable"))?;
+    match face {
+        Some(face) => {
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, face)
+        }
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        },
+    }
+}
+
 /// The UI font of the current style.
 pub fn ui_face() -> &'static str {
+    // UI controls keep font handles for the process lifetime.
+    static USER_FONT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    if let Some(face) = USER_FONT.get_or_init(user_font).as_deref() { return face; }
     match style() {
         s if s.mono() => "Consolas",
         Style::Win98 => "Tahoma",

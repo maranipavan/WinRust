@@ -189,6 +189,11 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 st::reset_custom();
                 relook(false);
             }));
+            v.push(head(t!("Шрифт", "Font", ja: "フォント", pt: "Fonte", zh: "字体")));
+            v.push(Row::new(t!("Выбрать шрифт интерфейса", "Choose UI font", ja: "UI フォントを選択", pt: "Escolher fonte da interface", zh: "选择界面字体"), Kind::Action, |_| pick_font()).hint(st::user_font().unwrap_or_else(|| st::ui_face().into())));
+            if st::user_font().is_some() {
+                v.push(Row::new(t!("Шрифт темы", "Use theme font", ja: "テーマのフォントを使用", pt: "Usar fonte do tema", zh: "使用主题字体"), Kind::Action, |_| save_font(None)));
+            }
             v.push(head(t!("Прозрачность", "Transparency", ja: "透明度", pt: "Transparência", zh: "透明度")));
             let opts: Vec<_> = [100u8, 85, 70, 55, 40].into_iter().map(|v| (v, pct(v))).collect();
             v.push(choice(t!("Непрозрачность панели", "Bar opacity", ja: "バーの不透明度", pt: "Opacidade da barra", zh: "任务栏不透明度"), &opts, st::bar_opacity(), |v| {
@@ -402,6 +407,30 @@ fn component_rows() -> Vec<Row> {
         }
     }
     rows
+}
+
+fn save_font(face: Option<&str>) {
+    let msg = match i18n::style::set_user_font(face) {
+        Ok(()) => t!("Перезапустите приложения WinRust, чтобы применить шрифт.", "Restart WinRust apps to apply the font.", ja: "WinRust アプリを再起動すると反映されます。", pt: "Reinicie os aplicativos WinRust para aplicar a fonte.", zh: "重启 WinRust 应用以应用字体。").to_owned(),
+        Err(error) => error.to_string(),
+    };
+    unsafe { MessageBoxW(WIN.get(), wide(&msg).as_ptr(), wide("WinRust").as_ptr(), MB_OK); }
+}
+
+unsafe fn pick_font() {
+    use windows_sys::Win32::UI::Controls::Dialogs::{ChooseFontW, CHOOSEFONTW, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_SCREENFONTS};
+    let mut font: LOGFONTW = zeroed();
+    let face = i18n::style::user_font().unwrap_or_else(|| ui_face().into());
+    for (dst, src) in font.lfFaceName.iter_mut().take(31).zip(face.encode_utf16()) { *dst = src; }
+    let mut picker: CHOOSEFONTW = zeroed();
+    picker.lStructSize = size_of::<CHOOSEFONTW>() as u32;
+    picker.hwndOwner = WIN.get();
+    picker.lpLogFont = &mut font;
+    picker.Flags = CF_SCREENFONTS | CF_FORCEFONTEXIST | CF_INITTOLOGFONTSTRUCT;
+    if ChooseFontW(&mut picker) != 0 {
+        let end = font.lfFaceName.iter().position(|&u| u == 0).unwrap_or(font.lfFaceName.len());
+        save_font(Some(&String::from_utf16_lossy(&font.lfFaceName[..end])));
+    }
 }
 
 /// One colour of the look, from the Windows colour dialog.
