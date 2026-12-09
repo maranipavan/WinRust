@@ -757,6 +757,7 @@ unsafe fn bg_menu(h: HWND) {
         // the same switch as Ctrl+H, here because nobody finds the shortcut (#264)
         menu::item(m, 16, "\u{E7B3}", t!("Скрытые элементы", "Hidden items", ja: "隠しファイル", pt: "Itens ocultos", zh: "隐藏的项目"), SHOW_HIDDEN.load(Relaxed));
         menu::item(m, 13, "\u{E81C}", t!("Группировать по дате", "Group by date", ja: "日付でグループ化", pt: "Agrupar por data", zh: "按日期分组"), group_on());
+        menu::item(m, 45, "\u{E840}", t!("Импортировать закрепления из Проводника", "Import pinned folders from Windows Explorer", ja: "Windows のピン留めフォルダーを取り込む", pt: "Importar pastas fixadas do Explorer", zh: "导入 Windows 资源管理器固定的文件夹"), false);
         menu::item(m, 32, "\u{E737}", t!("Все папки в одном окне", "All folders in one window", ja: "すべてのフォルダーを 1 つのウィンドウで", pt: "Todas as pastas em uma janela", zh: "所有文件夹使用同一窗口"), single_marker().exists());
     } else {
         menu::item(m, 8, "\u{E8D2}", t!("Упорядочить значки по имени", "Sort icons by name", ja: "名前順にアイコンを並べ替え", pt: "Classificar ícones por nome", zh: "按名称排列图标"), false);
@@ -801,6 +802,15 @@ unsafe fn bg_menu(h: HWND) {
         15 => flip_marker(&preview::off_marker()),
         18 => open_term(&dir),
         19 => open_code(&dir),
+        45 => {
+            match sh::windows_pins().and_then(|paths| ui::import_pins(&paths).map_err(|e| e.to_string())) {
+                Ok(count) => {
+                    let msg = tf!("Добавлено папок: {}", "Pinned folders added: {}", ja: "追加したフォルダー: {}", pt: "Pastas adicionadas: {}", zh: "已添加的文件夹：{}", count);
+                    MessageBoxW(h, w(&msg).as_ptr(), w("WinRust Explorer").as_ptr(), MB_OK);
+                }
+                Err(e) => warn(h, &e),
+            }
+        }
         32 => flip_marker(&single_marker()),
         40..=43 => { // keep saved icon positions, mapped to the new grid
             let size = [75, 85, 100, 125][id as usize - 40];
@@ -1379,6 +1389,20 @@ mod sh {
             let s = p.to_string().ok();
             CoTaskMemFree(Some(p.0 as *const c_void));
             s
+        }
+    }
+
+    pub fn windows_pins() -> std::result::Result<Vec<PathBuf>, String> {
+        use windows::Win32::Storage::EnhancedStorage::PKEY_Home_IsPinned;
+        unsafe {
+            let root = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"), None)
+                .map_err(|e| e.to_string())?;
+            let items = children(&root).ok_or("Windows Quick Access is unavailable")?;
+            Ok(items.into_iter().filter_map(|item| {
+                if !item.cast::<IShellItem2>().ok()?.GetBool(&PKEY_Home_IsPinned).ok()?.as_bool() { return None; }
+                let path = PathBuf::from(name_of(&item, SIGDN_FILESYSPATH)?);
+                path.is_dir().then_some(path)
+            }).collect())
         }
     }
 

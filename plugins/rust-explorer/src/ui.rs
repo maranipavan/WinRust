@@ -796,16 +796,46 @@ pub fn pins() -> Vec<PathBuf> {
     pins_file().and_then(|f| fs::read_to_string(f).ok()).map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
 }
 
-/// Pins `p` (or unpins it when already pinned) and rebuilds the left pane.
-pub fn toggle_pin(p: &Path) {
-    let mut v = pins();
-    if let Some(i) = v.iter().position(|x| x == p) { v.remove(i); } else { v.push(p.to_path_buf()); }
-    if let Some(f) = pins_file() {
-        if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
-        let _ = fs::write(f, v.iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
-    }
+fn edit_pins(edit: impl FnOnce(&mut Vec<PathBuf>)) -> std::io::Result<()> {
+    let file = pins_file().ok_or_else(|| std::io::Error::other("APPDATA is unavailable"))?;
+    fs::create_dir_all(file.parent().unwrap())?;
+    let lock = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(file.with_extension("lock"))?;
+    lock.lock()?;
+    let mut list = match fs::read_to_string(&file) {
+        Ok(data) => data.lines().map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    edit(&mut list);
+    let tmp = file.with_extension("tmp");
+    fs::write(&tmp, list.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"))?;
+    fs::rename(tmp, file)?;
+    drop(lock);
     let h = NAVWND.get() as HWND;
     if !h.is_null() { nav_init(h); nav_dirty(); }
+    Ok(())
+}
+
+pub fn import_pins(paths: &[PathBuf]) -> std::io::Result<usize> {
+    let mut added = 0;
+    edit_pins(|pins| {
+        for path in paths {
+            if !pins.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str())) {
+                pins.push(path.clone());
+                added += 1;
+            }
+        }
+    })?;
+    Ok(added)
+}
+
+/// Pins `p` (or unpins it when already pinned) and rebuilds the left pane.
+pub fn toggle_pin(p: &Path) {
+    let result = edit_pins(|pins| {
+        if let Some(i) = pins.iter().position(|path| path.as_os_str().eq_ignore_ascii_case(p.as_os_str())) { pins.remove(i); }
+        else { pins.push(p.to_path_buf()); }
+    });
+    if let Err(e) = result { crate::warn(NAVWND.get() as HWND, &e.to_string()); }
 }
 
 /// Reads the drives again: one was plugged in or removed (#186).
