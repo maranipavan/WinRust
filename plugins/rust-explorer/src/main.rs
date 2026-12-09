@@ -580,6 +580,7 @@ fn open_code(what: &Path) {
     if let Some(exe) = code() { let _ = std::process::Command::new(exe).arg(what).spawn(); }
 }
 
+mod file_menu;
 /// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
 fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     if zipx::split_zip(dir).is_some() { return zip_menu(h, paths); }
@@ -597,7 +598,13 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same edit box as F2
     if paths.len() == 1 { extra.push((MENU_RENAME, t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"))); }
     if let [p] = paths { if p.is_dir() { extra.push((MENU_PIN, if ui::pins().contains(p) { t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定") } else { t!("Закрепить в быстром доступе", "Pin to Quick access", ja: "クイック アクセスにピン留め", pt: "Fixar no Acesso rápido", zh: "固定到快速访问") })); } }
-    let picked = sh::show(h, paths, if jobs::busy() || paths.iter().any(sh::is_portable) { &[] } else { &extra }).ok().flatten();
+    let portable = paths.iter().any(sh::is_portable);
+    let extras: &[(u32, &str)] = if jobs::busy() || portable { &[] } else { &extra };
+    let picked = if !portable && file_menu::enabled(winrust_common::EXPLORER_SIMPLE_MENU) {
+        file_menu::simple(h, dir, paths, extras)
+    } else {
+        sh::show(h, paths, extras, false).ok().flatten()
+    };
     match picked {
         Some(MENU_CMD) => open_cmd(here),
         Some(MENU_TERM) => open_term(here),
@@ -1653,7 +1660,7 @@ mod sh {
         });
     }
 
-    pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)]) -> Result<Option<u32>> {
+    pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)], short_lived: bool) -> Result<Option<u32>> {
         unsafe {
             let hwnd = HWND(h);
             let cm: IContextMenu = ui(hwnd, paths)?;
@@ -1684,7 +1691,7 @@ mod sh {
                 // ptInvoke: without it dialogs the shell opens ("Open with" > choose another app) land off screen
                 let ci = CMINVOKECOMMANDINFOEX {
                     cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-                    fMask: CMIC_MASK_PTINVOKE,
+                    fMask: CMIC_MASK_PTINVOKE | if short_lived { SEE_MASK_NOASYNC } else { 0 },
                     hwnd,
                     lpVerb: PCSTR((id - 1) as usize as *const u8),
                     nShow: SW_SHOWNORMAL.0,
@@ -2435,7 +2442,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { load(h, p); } } } // a folder in the left pane
                     23 => bg_menu(h), // the folder menu: a long list leaves no empty spot to right-click (#320)
                     21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
-                    22 => { if let Some(p) = ui::nav_path(lp as usize).filter(|p| !sh::is_portable(p)) { let _ = sh::show(h, &[p], &[]); ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); } } // right-click in the left pane: Eject etc.
+                    22 => { if let Some(p) = ui::nav_path(lp as usize).filter(|p| !sh::is_portable(p)) { let _ = sh::show(h, &[p], &[], false); ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); } } // right-click in the left pane: Eject etc.
                     _ => {}
                 }
                 0
@@ -2751,6 +2758,10 @@ fn bin_wanted() -> bool {
 }
 
 fn main() {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--windows-file-menu")) {
+        file_menu::windows_menu(env::args_os().skip(2).map(PathBuf::from).collect());
+        return;
+    }
     let mut args = env::args().skip(1);
     if args.next().as_deref() == Some(OPEN_WINDOWS_SETTINGS) {
         if let (Some(uri @ (DISPLAY_SETTINGS | PERSONALIZATION_SETTINGS)), None) = (args.next().as_deref(), args.next()) {

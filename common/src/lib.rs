@@ -37,6 +37,8 @@ pub mod wlan;
 
 /// Existing per-user File Explorer preferences shared with the bar settings.
 pub const EXPLORER_SINGLE_WINDOW: &str = r"rust-explorer\single-window";
+pub const EXPLORER_SIMPLE_MENU: &str = r"WinRust\simple-file-menu";
+pub const EXPLORER_HIDE_TOOL_ACTIONS: &str = r"WinRust\hide-file-tool-actions";
 pub const EXPLORER_THEMED_MENU: &str = r"WinRust\desktop-menu-theme.txt";
 
 /// Console programs print the UI language, and Rust writes UTF-8: a console decodes those bytes with its output code page,

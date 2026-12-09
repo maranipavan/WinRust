@@ -384,6 +384,8 @@ fn component_rows() -> Vec<Row> {
         rows.push(head(t!("Проводник", "File manager", ja: "ファイル管理", pt: "Gerenciador de arquivos", zh: "文件管理器")));
         for (label, setting) in [
             (t!("Все папки в одном окне", "All folders in one window", ja: "すべてのフォルダーを一つのウィンドウに", pt: "Todas as pastas em uma janela", zh: "所有文件夹使用同一窗口"), i18n::EXPLORER_SINGLE_WINDOW),
+            (t!("Простые меню файлов", "Use simple file and folder menus", ja: "簡易ファイルメニューを使う", pt: "Usar menus simples para arquivos e pastas", zh: "使用简洁文件和文件夹菜单"), i18n::EXPLORER_SIMPLE_MENU),
+            (t!("Скрыть дополнительные инструменты", "Hide extra tools in simple menus", ja: "簡易メニューの追加ツールを隠す", pt: "Ocultar ferramentas extras nos menus simples", zh: "隐藏简洁菜单中的额外工具"), i18n::EXPLORER_HIDE_TOOL_ACTIONS),
             (t!("Стиль WinRust для меню значков", "Use WinRust theme for desktop icon menus", ja: "デスクトップアイコンに WinRust メニューを使用", pt: "Usar tema WinRust nos menus dos ícones", zh: "桌面图标菜单使用 WinRust 主题"), i18n::EXPLORER_THEMED_MENU),
         ] {
             let path = profile.join(setting);
