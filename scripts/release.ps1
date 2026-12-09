@@ -3,7 +3,7 @@
 # Rebuilds everything (build-all.ps1), pushes pending changes, tags, uploads the exe.
 # For the auto-updater (src/update) it also uploads manifest.txt and manifest.sig, signed with the
 # private key in %USERPROFILE%\.winrust\update-signing.key (tools/winrust-sign). Without that key the release stops.
-param([Parameter(Mandatory)][string]$Version, [string]$Notes)
+param([Parameter(Mandatory)][string]$Version, [string]$Notes, [string]$Arm64Installer)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -28,6 +28,30 @@ $manifest = Join-Path $dir 'manifest.txt'
 [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
 & "$root\target\release\winrust-sign.exe" sign $manifest (Join-Path $dir 'manifest.sig')
 if ($LASTEXITCODE) { throw 'signing failed: is the key in %USERPROFILE%\.winrust\update-signing.key?' }
+# The optional ARM64 installer comes from the matching version's native CI build.
+# Assert both machine types before publishing either signed manifest.
+function Assert-Machine($Path, [int]$Expected) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $reader.BaseStream.Position = $reader.ReadInt32()
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $Expected) {
+            throw "Unexpected executable architecture in $Path"
+        }
+    } finally { $reader.Dispose() }
+}
+Assert-Machine $exe 0x8664
+if ($Arm64Installer) {
+    Assert-Machine $Arm64Installer 0xaa64
+    $armName = 'WinRust-arm64.exe'
+    $armExe = Join-Path $dir $armName
+    Copy-Item -LiteralPath $Arm64Installer -Destination $armExe
+    $armManifest = Join-Path $dir 'manifest-arm64.txt'
+    $armLines = @('winrust-manifest 1', "version $Version", "$(& $sha $armExe) $armName")
+    [IO.File]::WriteAllText($armManifest, ($armLines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    & "$root\target\release\winrust-sign.exe" sign $armManifest (Join-Path $dir 'manifest-arm64.sig')
+    if ($LASTEXITCODE) { throw 'ARM64 manifest signing failed' }
+}
 $assets = @(Get-ChildItem $dir | ForEach-Object FullName)
 & "$PSScriptRoot\publish.ps1" -Message "Release $Version"
 git tag $Version

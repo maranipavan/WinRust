@@ -190,7 +190,7 @@ Everything is one cargo workspace (one `Cargo.lock`, every exe in `target\releas
 `t!("русский", "english", ja: "日本語", pt: "português", zh: "中文")` and `tf!(…)` return each text in the current language (without `ja:`/`pt:`/`zh:` those languages show the English one). The languages are the `Lang` enum in `common/src/lib.rs`.
 
 ### Build
-Needs Windows x64, Rust stable (1.85+) with the MSVC toolchain.
+Build on x64 or ARM64 Windows using the native stable Rust MSVC toolchain. CI builds separate installers for both architectures. ARM64 updates use a separate signed manifest. A release can include the matching ARM64 installer via the optional `-Arm64Installer` argument to `scripts/release.ps1`.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```

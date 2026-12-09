@@ -7,9 +7,24 @@ on:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            artifact: WinRust
+          - runner: windows-11-arm
+            artifact: WinRust-arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Select native ARM64 Rust
+        if: matrix.runner == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-aarch64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup override set stable-aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -25,5 +40,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
-          name: WinRust
+          name: ${{ matrix.artifact }}
           path: target/release/plugin-launcher.exe

@@ -14,6 +14,13 @@ use swap::swap_all;
 /// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
 pub(crate) const BASE: &str = "https://github.com/Lemxy/WinRust/releases";
+// Installed path stays stable. Release names identify the executable architecture.
+#[cfg(target_arch = "aarch64")]
+const INSTALLER_ASSET: &str = "WinRust-arm64.exe";
+#[cfg(not(target_arch = "aarch64"))]
+const INSTALLER_ASSET: &str = "WinRust.exe";
+const MANIFEST_STEM: &str = if cfg!(target_arch = "aarch64") { "manifest-arm64" } else { "manifest" };
+
 const TASK: &str = "WinRust-update";
 /// The "Installed apps" entry: WinRust can be removed from Windows Settings even when the downloaded exe is gone (#178).
 const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
@@ -30,7 +37,7 @@ fn self_exe() -> PathBuf {
 fn targets(name: &str) -> Vec<PathBuf> {
     let pf = program_files();
     match name {
-        "WinRust.exe" => vec![self_exe()],
+        INSTALLER_ASSET => vec![self_exe()],
         "rs.exe" | "rs-launcher.exe" => vec![prog_dir().join(name)],
         "Task manager.exe" => vec![tm_dir().join("rtaskmgr-win32.exe")],
         "rs-du.exe" => vec![tm_dir().join(name)],
@@ -52,7 +59,7 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
 
 /// Leftovers of earlier swaps whose program has exited since.
 fn sweep() {
-    let names = PAYLOAD.iter().map(|(n, _)| *n).chain(["WinRust.exe"]);
+    let names = PAYLOAD.iter().map(|(n, _)| *n).chain([INSTALLER_ASSET]);
     let dirs: Vec<PathBuf> = names.flat_map(targets).filter_map(|t| t.parent().map(Path::to_path_buf)).collect();
     for d in dirs {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -81,7 +88,7 @@ pub(crate) fn autoupdate() -> Result<String, String> {
         }
     }
     // a new WinRust.exe was swapped in: it brings its plugins now (from_self), not at the next daily run
-    if r.as_ref().is_ok_and(|m| m.contains("WinRust.exe")) {
+    if r.as_ref().is_ok_and(|m| m.contains(INSTALLER_ASSET)) {
         let _ = std::process::Command::new(self_exe()).arg("autoupdate").spawn();
     }
     r.and(own)
@@ -131,8 +138,8 @@ pub(crate) fn look_for_update() -> Option<String> {
     fs::create_dir_all(&work).ok()?;
     let r = (|| {
         let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-        fetch(&format!("{BASE}/latest/download/manifest.txt"), &mt).ok()?;
-        fetch(&format!("{BASE}/latest/download/manifest.sig"), &ms).ok()?;
+        fetch(&format!("{BASE}/latest/download/{MANIFEST_STEM}.txt"), &mt).ok()?;
+        fetch(&format!("{BASE}/latest/download/{MANIFEST_STEM}.sig"), &ms).ok()?;
         let m = verify(&fs::read(&mt).ok()?, &fs::read_to_string(&ms).ok()?, KEY).ok()?;
         (ver(&m.version)? > ver(current())?).then_some(m.version)
     })();
@@ -143,11 +150,14 @@ pub(crate) fn look_for_update() -> Option<String> {
 
 fn check(work: &Path) -> Result<String, String> {
     let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-    fetch(&format!("{BASE}/latest/download/manifest.txt"), &mt)?;
-    fetch(&format!("{BASE}/latest/download/manifest.sig"), &ms)?;
+    fetch(&format!("{BASE}/latest/download/{MANIFEST_STEM}.txt"), &mt)?;
+    fetch(&format!("{BASE}/latest/download/{MANIFEST_STEM}.sig"), &ms)?;
     let text = fs::read(&mt).map_err(|e| e.to_string())?;
     let sig = fs::read_to_string(&ms).map_err(|e| e.to_string())?;
     let m = verify(&text, &sig, KEY)?;
+    if cfg!(target_arch = "aarch64") && !m.files.iter().any(|(_, name)| name == INSTALLER_ASSET) {
+        return Err("ARM64 installer missing from the signed release".into());
+    }
     // Only a newer release replaces anything: an older signed manifest is a rollback attack, an equal one would
     // overwrite a local build of the same version.
     let new_v = ver(&m.version).ok_or("manifest version is not like v1.2.3")?;

@@ -347,6 +347,16 @@ fn processor_info() -> (u32, [u64; 3]) {
     (sockets.max(1), cache)
 }
 
+fn virtualization_enabled() -> bool {
+    if unsafe { winapi::um::processthreadsapi::IsProcessorFeaturePresent(21) } != 0 {
+        return true;
+    }
+    #[cfg(target_arch = "x86_64")]
+    { (std::arch::x86_64::__cpuid(1).ecx >> 31) != 0 }
+    #[cfg(not(target_arch = "x86_64"))]
+    { false }
+}
+
 /// Номинальная (базовая) частота процессора, МГц — как показывает диспетчер задач.
 fn base_mhz() -> u32 {
     #[link(name = "powrprof")]
@@ -380,7 +390,7 @@ pub fn static_info() -> SysInfo {
         l2: cache[1],
         l3: cache[2],
         // «Виртуализация включена»: прошивка разрешила её либо уже работает гипервизор (CPUID.1:ECX[31])
-        virt: unsafe { winapi::um::processthreadsapi::IsProcessorFeaturePresent(21) } != 0 || (std::arch::x86_64::__cpuid(1).ecx >> 31) & 1 == 1,
+        virt: virtualization_enabled(),
         gpu_name: gpus.into_iter().next().unwrap_or_default(),
     }
 }
