@@ -244,7 +244,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             let sides: Vec<_> = [Side::Bottom, Side::Top, Side::Left, Side::Right].into_iter().map(|s| (s, side_name(s).to_string())).collect();
             let delays: Vec<_> = [500u32, 1000, 2000, 5000].into_iter().map(|ms| (ms, tf!("{} с", "{} s", ja: "{} 秒", pt: "{} s", zh: "{} 秒", ms as f32 / 1000.0))).collect();
             let sizes: Vec<_> = (0..3u8).map(|n| (n, size_name(n).to_string())).collect();
-            let icons: Vec<_> = [50u8, 60, 70, 80, 90, 100].into_iter().map(|v| (v, pct(v))).collect();
+            let icons: Vec<_> = st::ICON_SIZES.iter().copied().map(|v| (v, pct(v))).collect();
             let texts: Vec<_> = [85u32, 100, 110, 125].into_iter().map(|v| (v, pct(v))).collect();
             vec![
                 head(t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置")),

@@ -685,6 +685,8 @@ mod tests {
         assert_eq!(valid_icon_size(50), Some(50));
         assert_eq!(valid_icon_size(60), Some(60));
         assert_eq!(valid_icon_size(100), Some(100));
+        assert_eq!(valid_icon_size(125), Some(125));
+        assert_eq!(valid_icon_size(150), Some(150));
         assert_eq!(valid_icon_size(55), None);
         assert_eq!(valid_icon_size(0), None);
     }
@@ -723,8 +725,10 @@ fn icon_size_file() -> Option<PathBuf> {
 static ICON_SIZE: AtomicU8 = AtomicU8::new(60);
 static ICON_SIZE_AT: AtomicU64 = AtomicU64::new(0);
 
+pub const ICON_SIZES: &[u8] = &[50, 60, 70, 80, 90, 100, 125, 150];
+
 fn valid_icon_size(v: u8) -> Option<u8> {
-    (50..=100).contains(&v).then_some(v).filter(|v| v % 10 == 0)
+    ICON_SIZES.contains(&v).then_some(v)
 }
 
 /// Icon size as a percentage of the original, 60 by default. Re-read once a second.
