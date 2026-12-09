@@ -983,6 +983,7 @@ pub fn init(hi: HINSTANCE) {
 /// a dot when it is the current choice, red when it destroys something, a separator line above it when `sep`.
 pub struct MItem {
     pub icon: HICON,
+    pub close_target: Option<HWND>,
     pub label: String,
     pub hint: std::borrow::Cow<'static, str>,
     pub on: bool,
@@ -992,7 +993,7 @@ pub struct MItem {
 
 impl MItem {
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false }
+        MItem { icon: null_mut(), close_target: None, label: label.into(), hint: "".into(), on: false, danger: false, sep: false }
     }
     pub fn hint(mut self, h: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         self.hint = h.into();
@@ -1035,6 +1036,18 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     MKEYS.set((String::new(), &[]));
     MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 }); // along a side bar it holds the anchor y
     toggle(Kind::Menu);
+}
+
+/// Window rows can close just that HWND, even when several windows share a process.
+unsafe fn close_menu_window(row: u8) -> bool {
+    let target = MITEMS.with_borrow(|items| items.get(row as usize).and_then(|item| item.close_target));
+    if let Some(window) = target {
+        close();
+        PostMessageW(window, WM_CLOSE, 0, 0);
+        true
+    } else {
+        false
+    }
 }
 
 /// Letters that pick an item of the menu just opened, by its index ("" = none, two letters = typed one after the other).
@@ -1427,6 +1440,9 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::Mute => toggle_mute(),
         Act::Menu(i) => {
+            if x >= rect.right - sc(32) && close_menu_window(i) {
+                return;
+            }
             close();
             if let Some(pick) = MPICK.take() {
                 pick(i as usize);
@@ -1995,6 +2011,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         lx += sc(26);
                     }
                     let mut rx = rc.right - sc(14);
+                    if it.close_target.is_some() {
+                        text(dc, "×", RECT { left: rc.right - sc(32), ..*rc }, pal().text, DT_CENTER);
+                        rx -= sc(32);
+                    }
                     if it.on {
                         let (cy, d) = ((rc.top + rc.bottom) / 2, sc(4));
                         fill(dc, RECT { left: rx - 2 * d, top: cy - d, right: rx, bottom: cy + d }, pal().accent, 2 * d);
@@ -2220,6 +2240,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             if FLY.get().is_some() {
                 InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_MBUTTONUP => {
+            if let Some((_, Act::Menu(row))) = act_at(k, x, y) {
+                close_menu_window(row);
             }
         }
         WM_RBUTTONUP => {
