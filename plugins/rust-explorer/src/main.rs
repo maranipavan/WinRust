@@ -696,6 +696,22 @@ fn set_icons_hidden(hide: bool) {
     unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }) };
 }
 
+const OPEN_WINDOWS_SETTINGS: &str = "--open-windows-settings";
+
+const DISPLAY_SETTINGS: &str = "ms-settings:display";
+
+const PERSONALIZATION_SETTINGS: &str = "ms-settings:personalization";
+
+fn open_desktop_settings(uri: &str) {
+    if winrust_common::settings::try_open_winrust(uri) {
+        return;
+    }
+    // Opening Windows Settings may stop this desktop process. The helper stays alive to finish the shell handoff.
+    if let Ok(exe) = env::current_exe() {
+        let _ = std::process::Command::new(exe).args([OPEN_WINDOWS_SETTINGS, uri]).spawn();
+    }
+}
+
 /// Right click on empty space: the folder's own menu.
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn bg_menu(h: HWND) {
@@ -767,8 +783,8 @@ unsafe fn bg_menu(h: HWND) {
         16 => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // the reload below lists them
         17 => open_cmd(&dir),
         33 | 34 => return open_admin(h, &dir, id == 34),
-        35 => return winrust_common::settings::open("ms-settings:display"),
-        36 => return winrust_common::settings::open("ms-settings:personalization"),
+        35 => return open_desktop_settings(DISPLAY_SETTINGS),
+        36 => return open_desktop_settings(PERSONALIZATION_SETTINGS),
         20..=23 => SORT_COL.store(id as usize - 20, Relaxed), // the reload below sorts again
         30 | 31 => SORT_ASC.store(id == 30, Relaxed),
         13 => flip_marker(&group_marker()),
@@ -2733,6 +2749,13 @@ fn bin_wanted() -> bool {
 }
 
 fn main() {
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() == Some(OPEN_WINDOWS_SETTINGS) {
+        if let (Some(uri @ (DISPLAY_SETTINGS | PERSONALIZATION_SETTINGS)), None) = (args.next().as_deref(), args.next()) {
+            winrust_common::settings::open_windows(uri);
+        }
+        return;
+    }
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|_| !bin) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
