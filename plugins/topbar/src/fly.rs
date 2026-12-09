@@ -19,6 +19,7 @@ pub enum Kind {
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     VolSlide,
+    OutputDevices,
     BrightSlide,
     Mute,
     WifiSwitch,
@@ -919,7 +920,8 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 y += 44;
             }
             v.push((r(24, y, 60, y + 40), Act::Mute));
-            v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
+            v.push((r(64, y, w - 66, y + 40), Act::VolSlide));
+            v.push((r(w - 62, y, w - 20, y + 40), Act::OutputDevices));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
         }
@@ -1375,6 +1377,23 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             SetCapture(FH.get());
             slide(a, x, rect);
         }
+        Act::OutputDevices => {
+            let outputs = winrust_common::audio_devices::devices(false);
+            let heading = t!("Аудиовыход", "Audio output", ja: "音声出力", pt: "Saída de áudio", zh: "音频输出");
+            let current = outputs.iter().find(|d| d.default).map(|d| d.name.clone()).unwrap_or_default();
+            let items = outputs.iter().map(|d| MItem::new(&d.name).on(d.default)).collect();
+            let mut pt = POINT { x, y: rect.top };
+            ClientToScreen(FH.get(), &mut pt);
+            menu(if vert() { pt.y } else { pt.x }, Some((null_mut(), "♪", heading.into(), current)), items, move |i| {
+                if let Some(d) = outputs.get(i) {
+                    if winrust_common::audio_devices::set_default(&d.id) {
+                        EP.set(None);
+                    } else {
+                        open(&wide("ms-settings:sound"));
+                    }
+                }
+            });
+        }
         Act::WifiMore => toggle(Kind::Wifi),
         Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
         Act::Tile(i) => match i {
@@ -1682,6 +1701,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_glyph);
             text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
+            let button = r(w - 62, y, w - 20, y + 40);
+            g(Act::OutputDevices, button, card, pal().hover, sc(8));
+            text(dc, "\u{E76C}", button, pal().text, DT_CENTER);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
             surface(dc, mc, card, sc(18));
