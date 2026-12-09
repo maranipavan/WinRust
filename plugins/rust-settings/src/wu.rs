@@ -14,10 +14,11 @@ use windows::{
 pub struct State {
     pub busy: Option<String>,   // what is going on right now
     pub found: Option<Vec<String>>, // titles of the updates waiting; None: not looked yet
+    pub include_optional: bool,
     pub note: String,           // the result of the last action
 }
 
-static STATE: Mutex<State> = Mutex::new(State { busy: None, found: None, note: String::new() });
+static STATE: Mutex<State> = Mutex::new(State { busy: None, found: None, include_optional: false, note: String::new() });
 
 pub fn state() -> State {
     STATE.lock().map(|s| s.clone()).unwrap_or_default()
@@ -36,9 +37,14 @@ fn session() -> windows::core::Result<IUpdateSession> {
     }
 }
 
-fn search(s: &IUpdateSession) -> windows::core::Result<IUpdateCollection> {
+fn search(s: &IUpdateSession, include_optional: bool) -> windows::core::Result<IUpdateCollection> {
     // no Type filter: drivers and firmware too, as Windows Update itself offers them (#100)
-    unsafe { s.CreateUpdateSearcher()?.Search(&BSTR::from("IsInstalled=0 and IsHidden=0"))?.Updates() }
+    let criteria = if include_optional {
+        "IsInstalled=0 and IsHidden=0"
+    } else {
+        "IsInstalled=0 and IsHidden=0 and BrowseOnly=0"
+    };
+    unsafe { s.CreateUpdateSearcher()?.Search(&BSTR::from(criteria))?.Updates() }
 }
 
 fn titles(c: &IUpdateCollection) -> Vec<String> {
@@ -72,15 +78,21 @@ fn start(what: &str, done: impl FnOnce() + Send + 'static, job: impl FnOnce() ->
 }
 
 /// Looks for updates.
-pub fn check(done: impl FnOnce() + Send + 'static) {
-    start(t!("Поиск обновлений…", "Checking for updates…", ja: "更新プログラムを確認しています…", pt: "Verificando atualizações…", zh: "正在检查更新…"), done, || match session().and_then(|s| search(&s)) {
+pub fn check(include_optional: bool, done: impl FnOnce() + Send + 'static) {
+    start(t!("Поиск обновлений…", "Checking for updates…", ja: "更新プログラムを確認しています…", pt: "Verificando atualizações…", zh: "正在检查更新…"), done, move || match session().and_then(|s| search(&s, include_optional)) {
         Ok(c) => {
             let t = titles(&c);
             let note = if t.is_empty() { t!("Обновлений нет: установлены все", "You're up to date", ja: "最新の状態です", pt: "Você está atualizado", zh: "已安装所有更新").into() } else { tf!("Найдено обновлений: {}", "Updates found: {}", ja: "見つかった更新プログラム: {}", pt: "Atualizações encontradas: {}", zh: "找到更新：{}", t.len()) };
-            with(|s| s.found = Some(t));
+            with(|s| {
+                s.found = Some(t);
+                s.include_optional = include_optional;
+            });
             note
         }
-        Err(e) => tf!("Не удалось проверить: {}", "Could not check: {}", ja: "確認できませんでした: {}", pt: "Não foi possível verificar: {}", zh: "无法检查：{}", err_text(&e)),
+        Err(e) => {
+            with(|s| s.found = None);
+            tf!("Не удалось проверить: {}", "Could not check: {}", ja: "確認できませんでした: {}", pt: "Não foi possível verificar: {}", zh: "无法检查：{}", err_text(&e))
+        }
     });
 }
 
@@ -90,7 +102,7 @@ pub fn install(done: impl FnOnce() + Send + 'static) {
         let run = || -> windows::core::Result<String> {
             unsafe {
                 let s = session()?;
-                let found = search(&s)?;
+                let found = search(&s, state().include_optional)?;
                 if found.Count()? == 0 {
                     return Ok(t!("Обновлений нет: установлены все", "You're up to date", ja: "最新の状態です", pt: "Você está atualizado", zh: "已安装所有更新").into());
                 }

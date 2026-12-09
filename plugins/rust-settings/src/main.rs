@@ -121,7 +121,7 @@ enum Cmd {
     BtScan,
     AppsSort,
     BtFiles(&'static str), // fsquirt.exe -send / -receive
-    Check,
+    Check(bool),
     Install,
     Wallpaper,
 }
@@ -723,7 +723,8 @@ fn wu_rows() -> Vec<Row> {
         rows.push(Row::Info(t!("Обновление", "Update", ja: "更新", pt: "Atualizar", zh: "更新").into(), title.clone()));
     }
     if s.busy.is_none() {
-        rows.push(Row::Item(t!("Проверить наличие обновлений", "Check for updates", ja: "更新プログラムのチェック", pt: "Verificar atualizações", zh: "检查更新").into(), String::new(), Cmd::Check));
+        rows.push(Row::Item(t!("Проверить наличие обновлений", "Check for updates", ja: "更新プログラムのチェック", pt: "Verificar atualizações", zh: "检查更新").into(), String::new(), Cmd::Check(false)));
+        rows.push(Row::Item(t!("Проверить также необязательные обновления", "Check including optional updates", ja: "オプションの更新も確認", pt: "Verificar também atualizações opcionais", zh: "检查并包括可选更新").into(), String::new(), Cmd::Check(true)));
         if s.found.as_ref().is_some_and(|f| !f.is_empty()) {
             rows.push(Row::Item(t!("Скачать и установить", "Download and install", ja: "ダウンロードしてインストール", pt: "Baixar e instalar", zh: "下载并安装").into(), t!("нужны права администратора", "needs administrator rights", ja: "管理者権限が必要です", pt: "requer direitos de administrador", zh: "需要管理员权限").into(), Cmd::Install));
         }
@@ -1534,8 +1535,8 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             say(t!("Мастер передачи файлов Bluetooth (fsquirt.exe) не найден", "The Bluetooth file transfer wizard (fsquirt.exe) was not found", ja: "Bluetooth ファイル転送ウィザード (fsquirt.exe) が見つかりません", pt: "O assistente de transferência de arquivos Bluetooth (fsquirt.exe) não foi encontrado", zh: "找不到蓝牙文件传输向导（fsquirt.exe）").into());
                         }
                     }
-                    Cmd::Check => {
-                        wu::check(ping);
+                    Cmd::Check(include_optional) => {
+                        wu::check(include_optional, ping);
                         ping();
                     }
                     Cmd::AppsSort => {
