@@ -841,17 +841,42 @@ unsafe fn bg_menu(h: HWND) {
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other
 /// apps pass for "show in folder"), a plain folder, or a plain file path (its folder, file selected).
 fn start_target() -> (PathBuf, Option<String>) {
-    let mut a = env::args().skip(1);
-    let mut p = a.next().unwrap_or_default();
-    if p.to_lowercase().starts_with("/select,") || p.to_lowercase().starts_with("--select") {
-        p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
-        if p.is_empty() { p = a.next().unwrap_or_default(); }
+    parse_start_target(env::args().skip(1))
+}
+
+fn parse_start_target(mut args: impl Iterator<Item = String>) -> (PathBuf, Option<String>) {
+    let first = args.next().unwrap_or_default();
+    let lower = first.to_ascii_lowercase();
+    let explicit = matches!(lower.as_str(), "/select" | "--select")
+        || lower.starts_with("/select,") || lower.starts_with("--select,") || lower.starts_with("--select=");
+    let text = if explicit {
+        let suffix = first.split_once([',', '=']).map_or("", |(_, target)| target);
+        if suffix.trim().is_empty() { args.next().unwrap_or_default() } else { suffix.to_owned() }
+    } else { first };
+    let mut path = PathBuf::from(text.trim().trim_matches('"'));
+    if path.as_os_str().is_empty() { return (PathBuf::from("C:\\"), None); }
+    if explicit || path.is_file() {
+        if path.is_relative() && let Ok(full) = std::path::absolute(&path) { path = full; }
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            return (parent.to_owned(), Some(name.to_string_lossy().into_owned()));
+        }
     }
-    let p = PathBuf::from(p.trim_matches('"'));
-    if p.as_os_str().is_empty() { return (PathBuf::from("C:\\"), None); }
-    match (p.is_file(), p.parent()) {
-        (true, Some(d)) => (d.to_path_buf(), p.file_name().map(|n| n.to_string_lossy().into_owned())),
-        _ => (p, None),
+    (path, None)
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+    #[test]
+    fn select_opens_the_parent_for_files_and_folders() {
+        let selected = (PathBuf::from(r"C:\Users"), Some("A, B".to_owned()));
+        for args in [
+            vec![r#"/Select,"C:\Users\A, B""#], vec!["/select,", r"C:\Users\A, B"],
+            vec!["--select", r"C:\Users\A, B"], vec![r"--select=C:\Users\A, B"],
+        ] {
+            assert_eq!(parse_start_target(args.into_iter().map(str::to_owned)), selected);
+        }
+        assert_eq!(parse_start_target([r"C:\Users"].map(str::to_owned).into_iter()), (PathBuf::from(r"C:\Users"), None));
     }
 }
 
