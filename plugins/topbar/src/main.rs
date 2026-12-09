@@ -220,8 +220,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NeverCombine }
-pub(crate) const OPTS: [(Opt, &str); 18] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NeverCombine, CalendarReminders }
+pub(crate) const OPTS: [(Opt, &str); 19] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -240,6 +240,7 @@ pub(crate) const OPTS: [(Opt, &str); 18] = [
     (Opt::OwnMonitor, "topbar-own-monitor.txt"),
     (Opt::PrtScRegion, "topbar-prtsc-region.txt"),
     (Opt::NeverCombine, "topbar-never-combine.txt"),
+    (Opt::CalendarReminders, "topbar-calendar-reminders.txt"),
 ];
 static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; OPTS.len()]> = std::sync::OnceLock::new();
 
@@ -1792,6 +1793,7 @@ fn refresh_windows() {
 /// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.
 fn refresh_status() {
     agenda::refresh();
+    if opt(Opt::CalendarReminders) != 0 && opt(Opt::NoToasts) == 0 { agenda::notify_due(); }
     let n = TICK.get();
     TICK.set(n + 1);
     unsafe {

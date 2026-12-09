@@ -21,6 +21,7 @@ struct Agenda {
     dates: std::collections::BTreeSet<String>,
     stale: bool,
     refreshing: bool,
+    last_reminder_minute: Option<i64>,
     next: Option<Instant>,
 }
 static AGENDA: LazyLock<Mutex<Agenda>> = LazyLock::new(|| Mutex::new(Agenda::default()));
@@ -297,6 +298,55 @@ fn event_label(time: &Option<String>, title: &str) -> String {
     match time {
         Some(time) => format!("{time}  {title}"),
         None => title.to_owned(),
+    }
+}
+
+pub fn notify_due() {
+    let mut agenda = AGENDA.lock().unwrap();
+    if agenda.feeds.is_empty() {
+        return;
+    }
+    let now = Local::now();
+    let minute = now.timestamp().div_euclid(60);
+    if agenda.last_reminder_minute.replace(minute) == Some(minute) {
+        return;
+    }
+    let today = now.date_naive().to_string();
+    let clock = now.format("%H:%M").to_string();
+    let mut due = Vec::new();
+    for (name, rows) in &agenda.feeds {
+        for (day, start, title) in rows {
+            if day == &today && start.as_deref() == Some(&clock) {
+                due.push(super::notif::Note {
+                    id: 0,
+                    app: name.clone(),
+                    text: title.clone(),
+                });
+            }
+        }
+    }
+    drop(agenda);
+    if due.is_empty() {
+        return;
+    }
+    unsafe {
+        use windows_sys::Win32::UI::Shell::{
+            QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState,
+        };
+        let mut state = 0;
+        if SHQueryUserNotificationState(&mut state) < 0 || state != QUNS_ACCEPTS_NOTIFICATIONS {
+            return;
+        }
+        super::notif::FRESH
+            .lock()
+            .unwrap()
+            .extend(due.into_iter().take(super::notif::ROWS));
+        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+            super::BAR.load(std::sync::atomic::Ordering::Relaxed) as _,
+            super::TOAST,
+            0,
+            0,
+        );
     }
 }
 

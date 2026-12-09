@@ -350,6 +350,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中"), crate::opt(Opt::NoAltHover) == 0, || flip(Opt::NoAltHover)),
             head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知")),
             toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
+            toggle(t!("Напоминать о событиях календаря", "Remind me when calendar events start", ja: "カレンダーの予定開始時に通知", pt: "Notificar ao iniciar eventos", zh: "日程开始时提醒"), crate::opt(Opt::CalendarReminders) != 0, || flip(Opt::CalendarReminders)),
         ],
         5 => {
             use i18n::Lang::*;
