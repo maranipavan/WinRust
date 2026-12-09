@@ -147,13 +147,14 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     return 1;
                 }
             }
-            // Win+V: clipboard history is Explorer's; without it, ours (#171)
-            if !EXPLORER_UP.load(Relaxed) && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+            // Supply the clipboard and emoji menus while Explorer is absent.
+            if !EXPLORER_UP.load(Relaxed) && (k.vkCode == b'V' as u32 || k.vkCode == u32::from(VK_OEM_PERIOD)) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
                     WIN_ALONE.store(false, Relaxed);
                     keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
                     keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
-                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_V, 0, 0);
+                    let message = if k.vkCode == b'V' as u32 { WIN_V } else { WIN_EMOJI };
+                    PostMessageW(BAR.load(Relaxed) as HWND, message, 0, 0);
                 }
                 return 1;
             }
