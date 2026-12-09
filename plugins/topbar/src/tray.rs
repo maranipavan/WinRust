@@ -76,8 +76,10 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                     x.cb = u(24);
                 }
                 if flags & 2 != 0 {
-                    let ic = CopyIcon(u(28) as i32 as isize as HICON);
-                    if !ic.is_null() {
+                    let source = u(28) as i32 as isize as HICON;
+                    let ic = if source.is_null() { null_mut() } else { CopyIcon(source) };
+                    // A null icon can be the blank frame of a flashing tray icon.
+                    if source.is_null() || !ic.is_null() {
                         if !x.icon.is_null() {
                             DestroyIcon(x.icon);
                         }
@@ -149,7 +151,15 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         let c = &*(lp as *const Cds);
         if c.dw == 1 && c.cb >= 964 {
             tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
-            second::invalidate(); // the icons kept on the other monitors' bars
+            let bar = BAR.load(Relaxed) as HWND;
+            if !bar.is_null() {
+                InvalidateRect(bar, null(), 0);
+            }
+            let overflow = TRAYFLY.get();
+            if !overflow.is_null() && IsWindowVisible(overflow) != 0 {
+                InvalidateRect(overflow, null(), 0);
+            }
+            second::invalidate();
             return 1;
         }
         if c.dw == 3 && c.cb >= 40 {
