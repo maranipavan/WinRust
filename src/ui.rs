@@ -836,10 +836,11 @@ pub(crate) fn apply(h: isize) -> Result<String, String> {
     };
     *STEPS.lock().unwrap() = steps.clone();
     let (mut added, mut removed, mut failed, mut warned) = (Vec::new(), Vec::new(), Vec::new(), false);
+    let restore = std::sync::Once::new();
     for (i, install) in steps {
         JOB.store(i, Relaxed);
         unsafe { InvalidateRect(h as HWND, null(), 0) };
-        let r = if install { install_plugin(i) } else { uninstall_plugin(i) };
+        let r = if install { install_plugin(i, &restore) } else { uninstall_plugin(i) };
         match r {
             Ok(_) => {
                 warned |= !WARN.lock().unwrap().is_empty(); // each step clears the list first

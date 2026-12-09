@@ -54,6 +54,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         say(&tf!("Язык: {}", "Language: {}", ja: "言語: {}", pt: "Idioma: {}", zh: "语言：{}", l.name()));
     }
     let usage = t!("использование: plugin-launcher list | install <плагин>...|all --yes | update <плагин>|all | uninstall <плагин> | rollback --yes | try [минут] [--lang en|ru|ja|pt|zh]", "usage: plugin-launcher list | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes | try [minutes] [--lang en|ru|ja|pt|zh]", ja: "使い方: plugin-launcher list | install <プラグイン>...|all --yes | update <プラグイン>|all | uninstall <プラグイン> | rollback --yes [--lang en|ru|ja|pt|zh]", pt: "uso: plugin-launcher list | install <plugin>...|all --yes | update <plugin>|all | uninstall <plugin> | rollback --yes [--lang en|ru|ja|pt|zh]", zh: "用法：plugin-launcher list | install <插件>...|all --yes | update <插件>|all | uninstall <插件> | rollback --yes [--lang en|ru|ja|pt|zh]");
+    let restore = std::sync::Once::new();
     let result = match words.as_slice() {
         ["list"] => {
             for p in PLUGINS {
@@ -88,7 +89,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
                     say(&tf!("{} уже установлен", "{} is already installed", ja: "{} はインストール済みです", pt: "{} já está instalado", zh: "{} 已经安装", PLUGINS[i].name));
                     continue;
                 }
-                match install_plugin(i) {
+                match install_plugin(i, &restore) {
                     Ok(m) => say(&m),
                     Err(e) => {
                         failed = true;
@@ -102,7 +103,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         ["update", "all"] => {
             let mut failed = false;
             for i in (0..PLUGINS.len()).filter(|&i| PLUGINS[i].actions.is_some() && (PLUGINS[i].installed)()) {
-                match install_plugin(i) {
+                match install_plugin(i, &restore) {
                     Ok(m) => say(&m),
                     Err(e) => {
                         failed = true;
@@ -115,7 +116,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
         ["update", n] => match find(n) {
             None => return { say(&tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")); 2 },
             Some(i) if !(PLUGINS[i].installed)() => return { say(&tf!("{n} не установлен (используйте install)", "{n} is not installed (use install)", ja: "{n} はインストールされていません (install を使用してください)", pt: "{n} não está instalado (use install)", zh: "{n} 未安装（请使用 install）")); 2 },
-            Some(i) => install_plugin(i),
+            Some(i) => install_plugin(i, &restore),
         },
         ["uninstall", n] => match find(n) {
             None => return { say(&tf!("неизвестный плагин: {n}", "unknown plugin: {n}", ja: "不明なプラグイン: {n}", pt: "plugin desconhecido: {n}", zh: "未知插件：{n}")); 2 },
