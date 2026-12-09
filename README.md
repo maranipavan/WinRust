@@ -117,6 +117,8 @@ The gear at the left end of the bar opens **Bar settings**; a style picked on it
 | **Windows 98** (BETA) | Classic grey with a navy accent, square corners, Tahoma. Colours, corners and font only: no 3D bevels yet |
 | **Windows 7** (BETA) | Aero-like glass blue with white text |
 
+For a light file-manager window, open the gear on the bar, choose **Theme**, and select **White road**. The file list and address bar follow the selected palette immediately.
+
 The settings window also sets the bar position (bottom, top, left or right: a side bar shows icons only and the panels open next to it), icon size, and auto-hide. Ctrl+Alt+T tiles the open windows.
 
 The choice is stored in `%ProgramData%\WinRust\style.txt`.
