@@ -43,6 +43,18 @@ fn own_icon(guid: &[u8; 16]) -> bool {
     matches!(guid[0], 0x73..=0x75) && guid[1..] == [0xAE, 0x20, 0x78, 0xE3, 0x23, 0x29, 0x42, 0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C]
 }
 
+fn tray_text(bytes: &[u8]) -> String {
+    let units: Vec<_> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|&u| u != 0).collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn balloon(data: &[u8; 964], fallback: &str) -> Option<notif::Note> {
+    let text = tray_text(&data[296..808]);
+    if text.trim().is_empty() { return None; }
+    let title = tray_text(&data[812..940]);
+    Some(notif::Note { id: 0, app: if title.is_empty() { fallback.to_owned() } else { title }, text })
+}
+
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
 unsafe fn tray_msg(d: &[u8; 964]) {
@@ -89,6 +101,19 @@ unsafe fn tray_msg(d: &[u8; 964]) {
                 if flags & 4 != 0 {
                     let w: Vec<u16> = d[32..288].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
                     x.tip = String::from_utf16_lossy(&w);
+                }
+                if flags & 0x10 != 0 && !EXPLORER_UP.load(Relaxed) && opt(Opt::NoToasts) == 0 {
+                    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_ACCEPTS_NOTIFICATIONS};
+                    let mut state = 0;
+                    if SHQueryUserNotificationState(&mut state) >= 0 && state == QUNS_ACCEPTS_NOTIFICATIONS
+                        && let Some(note) = balloon(d, &x.key)
+                    {
+                        let mut fresh = notif::FRESH.lock().unwrap();
+                        if fresh.len() < notif::ROWS {
+                            fresh.push(note);
+                            PostMessageW(BAR.load(Relaxed) as HWND, TOAST, 0, 0);
+                        }
+                    }
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
                     x.hidden = u(288) & 1 != 0; // NIS_HIDDEN
@@ -258,6 +283,19 @@ pub(crate) fn toggle_shown(key: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tray_balloon_uses_its_title_and_ignores_empty_cancellations() {
+        let mut data = [0; 964];
+        assert!(super::balloon(&data, "Chat").is_none());
+        for (pos, text) in [(296, "你好"), (812, "New message")] {
+            for (chunk, unit) in data[pos..].chunks_exact_mut(2).zip(text.encode_utf16()) {
+                chunk.copy_from_slice(&unit.to_le_bytes());
+            }
+        }
+        let note = super::balloon(&data, "Chat").unwrap();
+        assert_eq!((note.app.as_str(), note.text.as_str()), ("New message", "你好"));
+    }
+
     use super::*;
 
     #[test]
