@@ -33,6 +33,8 @@ enum Act {
     CalPrev,
     CalNext,
     CalToday,
+    CalDay(i32),
+    CalendarFeeds,
     Note(u32), // dismiss this notification
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
@@ -688,8 +690,23 @@ unsafe fn wifi_join(n: &Net, pass: &str) {
 
 // ---------- geometry ----------
 
-const CAL_H: i32 = 340; // the month
+const CAL_H: i32 = 384; // the month
 const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
+
+fn calendar_cells(y: i32, m: i32) -> impl Iterator<Item=(i32, RECT)> {
+    let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let yy = if m < 3 { y - 1 } else { y };
+    let first = ((yy + yy / 4 - yy / 100 + yy / 400 + t[m as usize - 1] + 1) % 7 + 6) % 7; // Monday = 0
+    let dim = match m {
+        2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=dim).map(move |d| {
+        let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
+        (d, r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row))
+    })
+}
 
 /// The dismiss button of notification row `i`.
 fn note_x(w: i32, i: i32) -> RECT {
@@ -927,6 +944,9 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Cal => {
             let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
+            let (y, m) = CAL.get();
+            v.extend(calendar_cells(y, m).map(|(d, cell)| (cell, Act::CalDay(d))));
+            v.push((r(16, 352, w - 16, 380), Act::CalendarFeeds));
             if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
                 v.push((r(w - 110, CAL_H + 6, w - 16, CAL_H + 34), Act::NoteClear));
                 v.extend(list.iter().take(crate::notif::ROWS).enumerate().flat_map(|(i, n)| {
@@ -1499,6 +1519,21 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::Note(id) => crate::notif::dismiss(id),
         Act::NoteOpen(id) => crate::notif::open(id),
         Act::NoteClear => crate::notif::clear(),
+        Act::CalendarFeeds => {
+            let message = t!("Добавьте общие учетные данные Windows: адрес WinRust.Calendar.Work, имя WinRust и пароль — HTTPS-ссылка iCalendar.", "Add a Windows generic credential. Use WinRust.Calendar.Work as the address, WinRust as the user name, and your private HTTPS iCalendar URL as the password. Use another address suffix for each additional calendar.", ja: "Windows の汎用資格情報を追加し、アドレスを WinRust.Calendar.Work、ユーザー名を WinRust、パスワードを HTTPS の iCalendar URL に設定します。", pt: "Adicione uma credencial genérica com endereço WinRust.Calendar.Work, usuário WinRust e a URL HTTPS do iCalendar como senha.", zh: "添加 Windows 普通凭据。地址填 WinRust.Calendar.Work，用户名填 WinRust，密码填 iCalendar 的 HTTPS 链接。");
+            let title = t!("Календари", "Calendars", ja: "カレンダー", pt: "Calendários", zh: "日历");
+            if MessageBoxW(FH.get(), wide(message).as_ptr(), wide(title).as_ptr(), MB_OKCANCEL) == IDOK
+                && let Some(root) = std::env::var_os("SystemRoot") {
+                let _ = Command::new(PathBuf::from(root).join(r"System32\control.exe")).args(["/name", "Microsoft.CredentialManager"]).spawn();
+            }
+        }
+        Act::CalDay(day) => {
+            let (y, m) = CAL.get();
+            let date = format!("{y:04}-{m:02}-{day:02}");
+            let entries = crate::agenda::events(&date);
+            let body = if entries.is_empty() { t!("Нет событий", "No subscribed events", ja: "予定はありません", pt: "Nenhum evento", zh: "没有订阅的日程").to_string() } else { entries.join("\n") };
+            MessageBoxW(FH.get(), wide(&body).as_ptr(), wide(&date).as_ptr(), MB_OK);
+        }
         Act::CalToday => {
             let mut t: SYSTEMTIME = zeroed();
             GetLocalTime(&mut t);
@@ -1765,26 +1800,25 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for (i, d) in weekday_initials().iter().enumerate() {
                 text(dc, d, r(18 + 42 * i as i32, 54, 60 + 42 * i as i32, 78), pal().dim, DT_CENTER);
             }
-            let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-            let yy = if m < 3 { y - 1 } else { y };
-            let first = ((yy + yy / 4 - yy / 100 + yy / 400 + t[m as usize - 1] + 1) % 7 + 6) % 7; // Monday = 0
-            let dim = match m {
-                2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
-                4 | 6 | 9 | 11 => 30,
-                _ => 31,
-            };
             let mut now: SYSTEMTIME = zeroed();
             GetLocalTime(&mut now);
             SelectObject(dc, f_txt);
-            for d in 1..=dim {
-                let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
-                let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
+            let dates = crate::agenda::dates();
+            for (d, cell) in calendar_cells(y, m) {
                 let today = now.wYear as i32 == y && now.wMonth as i32 == m && now.wDay as i32 == d;
                 if today {
                     fill(dc, cell, pal().accent, sc(18));
                 }
                 text(dc, &d.to_string(), cell, if today { pal().bg } else { pal().text }, DT_CENTER);
+                if dates.contains(&format!("{y:04}-{m:02}-{d:02}")) {
+                    let x = (cell.left + cell.right) / 2;
+                    fill(dc, RECT { left: x-sc(2), right: x+sc(2), top: cell.bottom-sc(6), bottom: cell.bottom-sc(2) }, if today { pal().bg } else { pal().accent }, sc(2));
+                }
             }
+            if let Some(upcoming) = crate::agenda::upcoming() {
+                text(dc, &upcoming, r(20, 325, w - 20, 351), pal().text, DT_LEFT);
+            }
+            text(dc, t!("Подписки на календарь", "Calendar subscriptions", ja: "カレンダーの購読", pt: "Assinaturas do calendário", zh: "日历订阅"), r(20, 352, w - 20, 380), pal().accent, DT_LEFT);
             // notifications
             fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);
             SelectObject(dc, f_semi);
@@ -2435,9 +2469,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 mod tile_glide_tests {
     #[test]
     fn access_keys_mark_the_translated_label_and_escape_ampersands() {
-        assert_eq!(mnemonic_label("Shut down", "uu"), "Sh&ut down");
-        assert_eq!(mnemonic_label("A & B", "b"), "A && &B");
-        assert_eq!(mnemonic_label("设置", "n"), "设置 (&N)");
+        assert_eq!(super::mnemonic_label("Shut down", "uu"), "Sh&ut down");
+        assert_eq!(super::mnemonic_label("A & B", "b"), "A && &B");
+        assert_eq!(super::mnemonic_label("设置", "n"), "设置 (&N)");
     }
 
     #[test]

@@ -21,6 +21,7 @@ use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
 mod clip;
 mod widgets; // the mods' widgets on the bar
+mod agenda;
 mod emoji;
 mod hist;
 mod fly;
@@ -1789,6 +1790,7 @@ fn refresh_windows() {
 
 /// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.
 fn refresh_status() {
+    agenda::refresh();
     let n = TICK.get();
     TICK.set(n + 1);
     unsafe {
@@ -4225,6 +4227,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--calendar-read") {
+        std::process::exit(if agenda::worker() { 0 } else { 1 });
+    }
     unsafe {
         if std::env::args().any(|a| a == "--restore") {
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));
