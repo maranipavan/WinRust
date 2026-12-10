@@ -195,6 +195,10 @@ pub fn explorer_lent() -> bool {
 
 /// Opens Windows Settings and waits for any temporary shell handoff to finish.
 pub fn open_windows(uri: &str) {
+    let uri = uri.trim();
+    if !uri.get(.."ms-settings:".len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case("ms-settings:")) || uri.contains('\0') {
+        return;
+    }
     kill_stale();
     let mut started = false;
     let mut lent = std::ptr::null_mut();
@@ -213,10 +217,10 @@ pub fn open_windows(uri: &str) {
         sleep(Duration::from_secs(1));
         started = true;
     }
-    // through explorer.exe: the page opens with the user's normal token even when this process is elevated
-    // Explorer that never became the shell would take the address for a folder and show a file window (#328)
+    // Dispatch the URI to the registered Settings protocol handler. Passing it on
+    // explorer.exe's command line can instead open an ordinary folder window (#443).
     for _ in 0..if explorer_shell() { 2 } else { 0 } {
-        let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
+        if !crate::launch::shell_execute(uri) { continue; }
         wait(80, || !proc::pids(SETTINGS).is_empty());
         sleep(Duration::from_secs(1));
         raise();

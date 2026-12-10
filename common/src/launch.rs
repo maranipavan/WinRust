@@ -154,7 +154,7 @@ fn as_session_user(cmdline: &str) -> bool {
 }
 
 /// The shell's own "open" association: the last resort, and the normal way for `.msc` / `.cpl` / `.bat`.
-fn shell_execute(target: &str) -> bool {
+pub(crate) fn shell_execute(target: &str) -> bool {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_SHOWNORMAL};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
