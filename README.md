@@ -242,7 +242,7 @@ plugin-launcher try [minutes]            (the bar for 15 min from a temporary fo
 plugin-launcher autoupdate               (one update check now: what the WinRust-update task runs)
 ```
 
-For an audit-mode Windows image, run `plugin-launcher install --all-users --yes` from an elevated prompt before sealing the image. It installs WinRust Explorer (standalone), Photo Viewer, Settings and Disk in Program Files with shortcuts in the common Start menu. Existing and future users can launch them. To install a subset, name the components, for example `plugin-launcher install --all-users photoview wiztree --yes`. Remove a shared app with `plugin-launcher uninstall <plugin>`. Shell replacement and session-specific components use the regular installer in the target user's session.
+For an audit-mode Windows image, choose **Apps for all users** in the installer or run `plugin-launcher install --all-users --yes` from an elevated prompt before sealing the image. It installs WinRust Explorer (standalone), Photo Viewer, Settings and Disk in Program Files with shortcuts in the common Start menu. Existing and future users can launch them. To install a subset, name the components, for example `plugin-launcher install --all-users photoview wiztree --yes`. Remove a shared app with `plugin-launcher uninstall <plugin>`. Shell replacement and session-specific components use the regular installer in the target user's session.
 
 
 To include `rust-explorer` in a fresh bulk install, run `plugin-launcher install all rust-explorer --yes`. If `topbar` is already installed, you can install `rust-explorer` on its own.

@@ -137,9 +137,10 @@ pub(crate) const ID_SHELL: usize = 7; // settings panel: replace Explorer with r
 pub(crate) const ID_ALL: usize = 8; // "select all / none" on the custom page
 pub(crate) const ID_UPDATE: usize = 9; // "update available" link at the bottom of the step list
 const ID_BACK: usize = 10;
-const ID_EXPRESS: usize = 11; // the two choice cards of the first page
+const ID_EXPRESS: usize = 11; // the first-page choice cards use consecutive IDs
 const ID_CUSTOM: usize = 12;
-const ID_TRY: usize = 13; // "try without installing" on the first page, nothing installed yet
+const ID_SHARED: usize = 13;
+const ID_TRY: usize = 14; // "try without installing" on the first page, nothing installed yet
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
 
@@ -149,7 +150,7 @@ const ON_ACCENT: u32 = rgb(12, 12, 12); // text and ticks on the accent colour
 
 thread_local! {
     static PAGE: Cell<u8> = const { Cell::new(0) }; // 0 options, 1 components, 2 working, 3 done
-    static CUSTOM: Cell<bool> = const { Cell::new(false) }; // the first page's choice
+    static INSTALL_CHOICE: Cell<usize> = const { Cell::new(ID_EXPRESS) }; // the first page's choice
     static REMOVING_ALL: Cell<bool> = const { Cell::new(false) }; // the job is "remove WinRust"
 }
 /// What the last job did, (plugin, install?, error) in order: the done page lists it.
@@ -217,7 +218,7 @@ fn try_box() -> Box4 {
     [X0 - 4.0, BTN_Y, X0 + 330.0, BTN_Y + BTN_H]
 }
 
-/// The choice cards of the first page: 0 express, 1 custom.
+/// The choice cards of the first page: 0 express, 1 custom, 2 shared apps.
 fn card_box(k: usize) -> Box4 {
     let t = 206.0 + k as f32 * 104.0;
     [X0, t, X1, t + 90.0]
@@ -396,7 +397,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let icons = winrust_common::style::icon_face();
     let hair = 1.0 / s;
     let page = PAGE.get();
-    let custom = CUSTOM.get();
+    let choice = INSTALL_CHOICE.get();
 
     // header: the name on the left, the language on the right, the accent line under it
     ui.shape([0.0, 0.0, w, HEAD_H], 0.0, argb(HEAD, 255));
@@ -482,10 +483,14 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                     t!("Выборочная установка (для опытных)", "Custom (advanced)", ja: "カスタム (上級者向け)", pt: "Personalizada (avançada)", zh: "自定义（高级）"),
                     t!("Выберите компоненты сами: в том числе замену Проводника, очистку Windows и удаление того, что уже стоит.", "Pick the components yourself, including the Explorer replacement, the Windows clean-up and removing what is installed.", ja: "コンポーネントを自分で選びます。エクスプローラーの置き換え、Windows のクリーンアップ、インストール済みのものの削除も含みます。", pt: "Escolha os componentes você mesmo, incluindo a substituição do Explorer, a limpeza do Windows e a remoção do que já está instalado.", zh: "自己挑选组件，包括替换资源管理器、清理 Windows 以及移除已安装的组件。").to_string(),
                 ),
+                (
+                    t!("Приложения для всех пользователей", "Apps for all users", ja: "すべてのユーザー用のアプリ", pt: "Aplicativos para todos os usuários", zh: "为所有用户安装应用"),
+                    t!("Установить Проводник WinRust, просмотр фото, настройки и анализатор диска в общее меню Пуск. Оболочка выбирается отдельно.", "Install WinRust Explorer, Photo Viewer, Settings and Disk in the shared Start menu. Shell replacement is a separate choice.", ja: "WinRust Explorer、フォトビューアー、設定、ディスクを共通のスタートメニューに追加します。シェルの置き換えは別のオプションです。", pt: "Instala o WinRust Explorer, Fotos, Configurações e Disco no menu Iniciar compartilhado. A substituição do shell é uma opção separada.", zh: "将 WinRust 文件管理器、照片查看器、设置和磁盘工具安装到所有用户的开始菜单。替换系统外壳可单独选择。").to_string(),
+                ),
             ];
             for (k, (head, text)) in cards.iter().enumerate() {
                 let b = card_box(k);
-                let sel = custom == (k == 1);
+                let sel = choice == ID_EXPRESS + k;
                 let h = hot(ID_EXPRESS + k);
                 ui.round(b, 3.0, if sel { lerp(BG, ACCENT, 0.07) } else if h { rgb(44, 44, 44) } else { PANEL }, if sel { ACCENT } else { BORDER });
                 radio(&ui, b[0] + 24.0, b[1] + 26.0, sel);
@@ -500,9 +505,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 let rb = rollback_box(w);
                 ui.text(t!("Удалить WinRust", "Remove WinRust", ja: "WinRust を削除", pt: "Remover a WinRust", zh: "移除 WinRust"), rb, 13.0, 400, if hot(ID_ROLLBACK) { lerp(BAD, TEXT, 0.3) } else { BAD }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             }
-            let label = if custom {
+            let label = if choice == ID_CUSTOM {
                 t!("Далее", "Next", ja: "次へ", pt: "Avançar", zh: "下一步")
-            } else if adds.is_empty() && n_inst > 0 {
+            } else if choice == ID_EXPRESS && adds.is_empty() && n_inst > 0 {
                 t!("Обновить", "Update", ja: "更新", pt: "Atualizar", zh: "更新")
             } else {
                 t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装")
@@ -756,6 +761,7 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             if inside(card_box(1)) {
                 return Some(ID_CUSTOM);
             }
+            if inside(card_box(2)) { return Some(ID_SHARED); }
             if n_inst && inside(rollback_box(w)) {
                 return Some(ID_ROLLBACK);
             }
@@ -834,6 +840,10 @@ pub(crate) fn apply(h: isize) -> Result<String, String> {
         // removals in reverse install order: rust-explorer before topbar, else rs-shell restarts the bar or starts an Explorer that never becomes the shell (#324)
         rm.iter().rev().map(|&i| (i, false)).chain(add.iter().map(|&i| (i, true))).collect()
     };
+    apply_steps(h, steps, update)
+}
+
+fn apply_steps(h: isize, steps: Vec<(usize, bool)>, update: bool) -> Result<String, String> {
     *STEPS.lock().unwrap() = steps.clone();
     let (mut added, mut removed, mut failed, mut warned) = (Vec::new(), Vec::new(), Vec::new(), false);
     let restore = std::sync::Once::new();
@@ -933,11 +943,16 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
         (_, ID_UPDATE) => {
             let _ = Command::new("explorer.exe").arg(format!("{}/latest", update::BASE)).spawn();
         }
-        (0, ID_EXPRESS) | (0, ID_CUSTOM) => {
-            CUSTOM.set(id == ID_CUSTOM);
+        (0, ID_EXPRESS | ID_CUSTOM | ID_SHARED) => {
+            INSTALL_CHOICE.set(id);
             repaint();
         }
-        (0, ID_MAIN) if CUSTOM.get() => {
+        (0, ID_MAIN) if INSTALL_CHOICE.get() == ID_SHARED => {
+            let h = hwnd as isize;
+            let steps = rows().filter(|&i| shared_app(PLUGINS[i].name)).map(|i| (i, true)).collect();
+            start(hwnd, STARTING, move || apply_steps(h, steps, false));
+        }
+        (0, ID_MAIN) if INSTALL_CHOICE.get() == ID_CUSTOM => {
             MSG.lock().unwrap().0.clear();
             PAGE.set(1);
             HOVER.set(None);
