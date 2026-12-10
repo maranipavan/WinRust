@@ -23,7 +23,18 @@ thread_local! { static REG: RefCell<Vec<Reg>> = const { RefCell::new(Vec::new())
 static DIR: Mutex<String> = Mutex::new(String::new());
 
 fn nope<T>() -> Result<T> { Err(E_NOTIMPL.into()) }
-fn url(dir: &str) -> String { format!("file:///{}", cur(dir).replace('\\', "/")) }
+fn folder_url(dir: &str) -> Result<String> {
+    use windows_sys::Win32::UI::Shell::UrlCreateFromPathW;
+    let input = wide(std::ffi::OsStr::new(dir));
+    let mut out = vec![0u16; 1024];
+    loop {
+        let mut len = out.len() as u32;
+        let hr = HRESULT(unsafe { UrlCreateFromPathW(input.as_ptr(), out.as_mut_ptr(), &mut len, 0) });
+        if hr.is_ok() { return Ok(String::from_utf16_lossy(&out[..len as usize])); }
+        if hr != E_POINTER || len as usize <= out.len() { return Err(hr.into()); }
+        out.resize(len as usize, 0);
+    }
+}
 /// The folder an entry stands for: its own, or (empty) the one the live window shows now.
 fn cur(dir: &str) -> String { if dir.is_empty() { DIR.lock().unwrap().clone() } else { dir.to_string() } }
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> { s.encode_wide().chain([0]).collect() }
@@ -205,8 +216,11 @@ impl IWebBrowser_Impl for Browser_Impl {
     fn SetWidth(&self, _width: i32) -> Result<()> { nope() }
     fn Height(&self) -> Result<i32> { nope() }
     fn SetHeight(&self, _height: i32) -> Result<()> { nope() }
-    fn LocationName(&self) -> Result<BSTR> { Ok(BSTR::from(url(&self.dir))) }
-    fn LocationURL(&self) -> Result<BSTR> { Ok(BSTR::from(url(&self.dir))) }
+    fn LocationName(&self) -> Result<BSTR> {
+        let dir = cur(&self.dir);
+        Ok(BSTR::from(Path::new(&dir).file_name().and_then(|n| n.to_str()).unwrap_or(&dir)))
+    }
+    fn LocationURL(&self) -> Result<BSTR> { Ok(BSTR::from(folder_url(&cur(&self.dir))?)) }
     fn Busy(&self) -> Result<windows::Win32::Foundation::VARIANT_BOOL> { nope() }
 }
 impl IWebBrowserApp_Impl for Browser_Impl {
@@ -251,4 +265,13 @@ impl IWebBrowser2_Impl for Browser_Impl {
     fn SetAddressBar(&self, _value: windows::Win32::Foundation::VARIANT_BOOL) -> Result<()> { nope() }
     fn Resizable(&self) -> Result<windows::Win32::Foundation::VARIANT_BOOL> { nope() }
     fn SetResizable(&self, _value: windows::Win32::Foundation::VARIANT_BOOL) -> Result<()> { nope() }
+}
+
+#[cfg(test)]
+mod folder_url_tests {
+    #[test]
+    fn windows_shell_urls_escape_spaces_and_preserve_unc_hosts() {
+        assert_eq!(super::folder_url(r"C:\A B").unwrap(), "file:///C:/A%20B");
+        assert_eq!(super::folder_url(r"\\server\share\A B").unwrap(), "file://server/share/A%20B");
+    }
 }
