@@ -464,6 +464,21 @@ unsafe fn tf_progress(n: i32) -> f32 {
     ease(((age - 25.0 * n as f32) / 200.0).clamp(0.0, 1.0))
 }
 
+struct TrayPress {
+    owner: HWND,
+    uid: u32,
+    guid: [u8; 16],
+    start: POINT,
+    dragged: bool,
+}
+thread_local! {
+    static TRAY_PRESS: RefCell<Option<TrayPress>> = const { RefCell::new(None) };
+}
+
+fn crossed_drag_threshold(from: POINT, to: POINT, dx: i32, dy: i32) -> bool {
+    from.x.abs_diff(to.x) >= dx.max(1) as u32 || from.y.abs_diff(to.y) >= dy.max(1) as u32
+}
+
 unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let cell_at = |lp: LPARAM| -> i32 {
         let (x, y) = ((lp & 0xffff) as i16 as i32 - sc(8), ((lp >> 16) & 0xffff) as i16 as i32 - sc(8));
@@ -526,6 +541,13 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_ERASEBKGND => 1,
         WM_MOUSEMOVE => {
+            TRAY_PRESS.with_borrow_mut(|press| {
+                if let Some(press) = press {
+                    let mut cursor = POINT::default();
+                    GetCursorPos(&mut cursor);
+                    press.dragged |= crossed_drag_threshold(press.start, cursor, GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+                }
+            });
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             if FHOT.replace(cell_at(lp)) != cell_at(lp) {
@@ -540,14 +562,21 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             let i = cell_at(lp);
-            let ti = over_idx().get(i.max(0) as usize).and_then(|&k| TAPPS.with_borrow(|t| t.get(k).map(|x| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone()))));
-            if let (true, Some((t, key))) = (i >= 0, ti) {
+            let ti = over_idx().get(i.max(0) as usize).and_then(|&k| TAPPS.with_borrow(|t| t.get(k).map(|x| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone(), x.guid))));
+            if let (true, Some((t, key, guid))) = (i >= 0, ti) {
                 // middle-click, or Ctrl+left for touchpads without a middle button
                 let move_to_bar = msg == WM_MBUTTONDOWN || (msg == WM_LBUTTONDOWN && GetAsyncKeyState(VK_CONTROL as i32) < 0);
                 if move_to_bar {
                     toggle_shown(&key);
                     fly_refresh();
                 } else {
+                    if msg == WM_LBUTTONDOWN {
+                        let mut start = POINT::default();
+                        GetCursorPos(&mut start);
+                        TRAY_PRESS.set(Some(TrayPress { owner: t.0, uid: t.1, guid, start, dragged: false }));
+                        SetCapture(hwnd);
+                        return 0;
+                    }
                     ShowWindow(hwnd, SW_HIDE);
                     InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
                     tray_click(t, msg == WM_LBUTTONDOWN);
@@ -555,7 +584,34 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             0
         }
+        WM_LBUTTONUP => {
+            let Some(press) = TRAY_PRESS.take() else { return 0 };
+            ReleaseCapture();
+            let mut cursor = POINT::default();
+            GetCursorPos(&mut cursor);
+            let dragged = press.dragged || crossed_drag_threshold(press.start, cursor, GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+            let item = over_idx().into_iter().find_map(|i| TAPPS.with_borrow(|icons| {
+                let x = &icons[i];
+                (x.hwnd == press.owner && x.uid == press.uid && x.guid == press.guid).then(|| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone(), i))
+            }));
+            if let Some((callback, key, index)) = item {
+                let bar = BAR.load(Relaxed) as HWND;
+                let hit = cell_at(lp);
+                if dragged && WindowFromPoint(cursor) == bar {
+                    toggle_shown(&key);
+                    fly_refresh();
+                    second::invalidate();
+                } else if !dragged && hit >= 0 && over_idx().get(hit as usize) == Some(&index) {
+                    ShowWindow(hwnd, SW_HIDE);
+                    InvalidateRect(bar, null(), 0);
+                    tray_click(callback, true);
+                }
+            }
+            0
+        }
+        WM_CAPTURECHANGED => { TRAY_PRESS.set(None); 0 }
         WM_ACTIVATE if wp & 0xffff == 0 => {
+            if TRAY_PRESS.take().is_some() { ReleaseCapture(); }
             ShowWindow(hwnd, SW_HIDE);
             InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
             0
@@ -4536,6 +4592,15 @@ mod tests {
         assert_eq!(as_pinned_exe(rx, ex, true), ex); // the pin the user clicks gets the windows
         assert_eq!(as_pinned_exe(rx, ex, false), rx); // no such pin: the file manager's own pin keeps them
         assert_eq!(as_pinned_exe(r"c:\tools\other.exe", ex, true), r"c:\tools\other.exe");
+    }
+
+    #[test]
+    fn tray_drag_respects_the_system_threshold_on_either_axis() {
+        use super::{crossed_drag_threshold, POINT};
+        let start = POINT { x: -150, y: 60 };
+        assert!(!crossed_drag_threshold(start, POINT { x: -148, y: 62 }, 4, 4));
+        assert!(crossed_drag_threshold(start, POINT { x: -154, y: 60 }, 4, 4));
+        assert!(crossed_drag_threshold(start, POINT { x: -150, y: 65 }, 4, 4));
     }
 
     #[test]
