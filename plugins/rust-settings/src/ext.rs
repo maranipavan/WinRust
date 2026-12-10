@@ -267,6 +267,11 @@ pub fn night_kelvin() -> u32 {
     sys::dword(HKEY_CURRENT_USER, NIGHT, "Kelvin").unwrap_or(0)
 }
 
+pub fn saved_kelvin() -> u32 {
+    let active = night_kelvin();
+    if active > 0 { active } else { sys::dword(HKEY_CURRENT_USER, NIGHT, "LastKelvin").unwrap_or(4800) }
+}
+
 pub fn night_text() -> String {
     match night_kelvin() {
         0 => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关").into(),
@@ -278,6 +283,7 @@ pub fn night_text() -> String {
 pub fn set_night(k: u32) {
     sys::set_hkcu_dword(NIGHT, "Kelvin", k);
     if k > 0 {
+        sys::set_hkcu_dword(NIGHT, "LastKelvin", k);
         if let Ok(exe) = std::env::current_exe() {
             sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
             use std::os::windows::process::CommandExt;

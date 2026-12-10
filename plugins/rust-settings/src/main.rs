@@ -47,6 +47,13 @@ const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Per
 const STORAGE_SENSE: &str = r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy";
 const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
+#[derive(Clone, Copy, PartialEq)]
+enum Slider { Audio(audio::Src), Temperature }
+
+fn kelvin_at(position: f32) -> u32 {
+    3000 + (position.clamp(0.0, 1.0) * 70.0).round() as u32 * 50
+}
+
 enum Row {
     /// On when the DWORD equals `on_when`; a missing value counts as `default`.
     Toggle { label: String, key: &'static str, name: &'static str, on_when: u32, default: u32 },
@@ -54,7 +61,7 @@ enum Row {
     /// A click does `Op`; the value shown is read live.
     Cycle(String, fn() -> String, Op),
     /// The volume of the speakers, the microphone or one app.
-    Slider(String, audio::Src),
+    Slider(String, Slider),
     /// A row that does `Cmd` on a click; the value is shown dim on the right.
     Item(String, String, Cmd),
     /// One of the four slots of the display-arrangement picture; every slot draws its own quarter of it.
@@ -142,7 +149,7 @@ struct App {
     fonts: [isize; 6], // see refresh_fonts
     mono: bool,        // the fonts are the monospace ones of the terminal/tiling styles
     pending: u32,      // seconds left to confirm a display change; 0 = nothing to confirm
-    drag: Option<audio::Src>, // a volume slider is being dragged
+    drag: Option<(Slider, f32)>, // temperature changes are committed on release
     scroll: i32,       // how far the rows are scrolled up, logical px
     hover: Option<usize>, // the clickable row under the pointer
     prompt: Option<Prompt>, // the bottom bar asks for a Wi-Fi password or a hidden network's name
@@ -607,6 +614,7 @@ fn display_rows() -> Vec<Row> {
         Row::Switch(t!("HDR", "HDR", ja: "HDR", pt: "HDR", zh: "HDR").into(), hdr_on, Op::Hdr),
         head(t!("Цвет", "Colour", ja: "色", pt: "Cor", zh: "颜色")),
         Row::Cycle(t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式").into(), ext::night_text, Op::Night),
+        Row::Slider(t!("Цветовая температура", "Color temperature", ja: "色温度", pt: "Temperatura de cor", zh: "色温").into(), Slider::Temperature),
     ]);
     rows
 }
@@ -616,11 +624,11 @@ fn sound_rows() -> Vec<Row> {
     let mut rows = vec![
         head(t!("Вывод", "Output", ja: "出力", pt: "Saída", zh: "输出")),
         Row::Cycle(t!("Устройство вывода", "Output device", ja: "出力デバイス", pt: "Dispositivo de saída", zh: "输出设备").into(), out_dev_text, Op::OutDev),
-        Row::Slider(t!("Громкость", "Volume", ja: "音量", pt: "Volume", zh: "音量").into(), audio::Src::Out),
+        Row::Slider(t!("Громкость", "Volume", ja: "音量", pt: "Volume", zh: "音量").into(), Slider::Audio(audio::Src::Out)),
         Row::Switch(t!("Без звука", "Mute", ja: "ミュート", pt: "Silenciar", zh: "静音").into(), sound_muted, Op::Mute),
         head(t!("Ввод", "Input", ja: "入力", pt: "Entrada", zh: "输入")),
         Row::Cycle(t!("Устройство ввода", "Input device", ja: "入力デバイス", pt: "Dispositivo de entrada", zh: "输入设备").into(), in_dev_text, Op::InDev),
-        Row::Slider(t!("Микрофон", "Microphone", ja: "マイク", pt: "Microfone", zh: "麦克风").into(), audio::Src::Mic),
+        Row::Slider(t!("Микрофон", "Microphone", ja: "マイク", pt: "Microfone", zh: "麦克风").into(), Slider::Audio(audio::Src::Mic)),
         Row::Switch(t!("Микрофон выключен", "Microphone muted", ja: "マイクをミュート中", pt: "Microfone silenciado", zh: "麦克风已静音").into(), mic_muted, Op::MicMute),
         head(t!("Громкость приложений", "Volume per app", ja: "アプリごとの音量", pt: "Volume por app", zh: "应用音量")),
     ];
@@ -628,7 +636,7 @@ fn sound_rows() -> Vec<Row> {
     if apps.is_empty() {
         rows.push(Row::Info(t!("Приложения со звуком", "Apps with sound", ja: "音を出しているアプリ", pt: "Apps com som", zh: "正在发声的应用").into(), t!("сейчас нет", "none right now", ja: "現在なし", pt: "nenhum no momento", zh: "当前没有").into()));
     }
-    rows.extend(apps.into_iter().map(|(pid, name)| Row::Slider(name, audio::Src::App(pid))));
+    rows.extend(apps.into_iter().map(|(pid, name)| Row::Slider(name, Slider::Audio(audio::Src::App(pid)))));
     rows
 }
 
@@ -1207,7 +1215,11 @@ unsafe fn paint(hwnd: HWND) {
                     Row::Slider(label, src) => {
                         text(mem, body, label, inner, t.fg, DT_LEFT);
                         let (l, rt) = track(cw, a.dpi);
-                        let v = audio::volume(*src);
+                        let v = match *src {
+                            Slider::Audio(src) => audio::volume(src),
+                            Slider::Temperature => Some(a.drag.filter(|(s, _)| *s == Slider::Temperature)
+                                .map_or_else(|| (ext::saved_kelvin().clamp(3000, 6500) - 3000) as f32 / 3500.0, |(_, v)| v)),
+                        };
                         let (cy, h) = ((r.top + r.bottom) / 2, p(4));
                         shape(mem, RECT { left: l, top: cy - h / 2, right: rt, bottom: cy + h / 2 }, t.off, rd(h));
                         let x = l + ((rt - l) as f32 * v.unwrap_or(0.0)) as i32;
@@ -1216,7 +1228,10 @@ unsafe fn paint(hwnd: HWND) {
                             shape(mem, RECT { left: x - p(11), top: cy - p(11), right: x + p(11), bottom: cy + p(11) }, t.sep, rd(22));
                             shape(mem, RECT { left: x - p(10), top: cy - p(10), right: x + p(10), bottom: cy + p(10) }, rgb(255, 255, 255), rd(20));
                         }
-                        let pct = v.map_or("—".into(), |v| format!("{}%", (v * 100.0).round() as u32));
+                        let pct = v.map_or("—".into(), |v| match src {
+                            Slider::Audio(_) => format!("{}%", (v * 100.0).round() as u32),
+                            Slider::Temperature => format!("{} K", kelvin_at(v)),
+                        });
                         text(mem, body, &pct, RECT { right: l - p(16), ..inner }, t.dim, DT_RIGHT);
                     }
                 }
@@ -1306,7 +1321,7 @@ enum Act {
     Flip(&'static str, &'static str, u32),
     Do(Op),
     Pick(Op, usize), // open the list of values of the row at this index
-    Volume(f32, audio::Src),
+    Slide(f32, Slider),
     Cmd(Cmd),
     Arr(i32, i32),
     Wifi(wifi::Net),
@@ -1335,7 +1350,7 @@ fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             Row::Cycle(_, _, op) => Some(Act::Do(*op)),
             Row::Slider(_, src) => {
                 let (l, r) = track(cw, a.dpi);
-                (x >= l - p(12) && x <= r + p(12)).then(|| Act::Volume(slider_value(x, l, r), *src))
+                (x >= l - p(12) && x <= r + p(12)).then(|| Act::Slide(slider_value(x, l, r), *src))
             }
             Row::Item(_, _, cmd) => Some(Act::Cmd(cmd.clone())),
             Row::Arrange(_) => Some(Act::Arr(x, y)),
@@ -1936,11 +1951,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_MOUSEMOVE => {
-                if let Some(src) = APP.with_borrow(|a| a.drag) {
+                if let Some((slider, _)) = APP.with_borrow(|a| a.drag) {
                     let (mut rc, dpi) = (std::mem::zeroed::<RECT>(), APP.with_borrow(|a| a.dpi));
                     GetClientRect(hwnd, &mut rc);
                     let (l, r) = track(rc.right, dpi);
-                    audio::set_volume(src, slider_value((lp & 0xFFFF) as i16 as i32, l, r));
+                    let v = slider_value((lp & 0xFFFF) as i16 as i32, l, r);
+                    if let Slider::Audio(src) = slider { audio::set_volume(src, v); }
+                    APP.with_borrow_mut(|a| a.drag = Some((slider, v)));
                     InvalidateRect(hwnd, null(), 0);
                 }
                 if APP.with_borrow(|a| a.arr.is_some()) {
@@ -1992,7 +2009,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 0
             }
+            WM_CAPTURECHANGED => {
+                APP.with_borrow_mut(|a| a.drag = None);
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
             WM_LBUTTONUP => {
+                if let Some((Slider::Temperature, v)) = APP.with_borrow_mut(|a| a.drag.take()) { ext::set_night(kelvin_at(v)); }
                 ReleaseCapture();
                 let dropped = APP.with_borrow_mut(|a| {
                     a.drag = None;
@@ -2044,10 +2067,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     Some(Act::Do(Op::Hidden)) => open_prompt(hwnd, Prompt::Ssid),
                     Some(Act::Do(op)) => display_or_mute(hwnd, op),
                     Some(Act::Pick(op, row)) => open_pick(hwnd, op, row),
-                    Some(Act::Volume(v, src)) => {
-                        audio::set_volume(src, v);
+                    Some(Act::Slide(v, slider)) => {
+                        if let Slider::Audio(src) = slider { audio::set_volume(src, v); }
                         SetCapture(hwnd);
-                        APP.with_borrow_mut(|a| a.drag = Some(src));
+                        APP.with_borrow_mut(|a| a.drag = Some((slider, v)));
                     }
                     Some(Act::Cmd(cmd)) => {
                         let label = APP.with_borrow(|a| row_at_scrolled(a, (lp >> 16) as i16 as i32).and_then(|i| match a.pages.get(a.page)?.rows.get(i)? {
@@ -2231,6 +2254,13 @@ mod tests {
         assert!(x0 >= bx.left && y0 >= bx.top && x1 <= bx.right && y1 <= bx.bottom);
         let (bx2, by2) = m.dev(1920, 500);
         assert!((m.desk(bx2, by2).0 - 1920).abs() <= 8 && (m.desk(bx2, by2).1 - 500).abs() <= 8); // round trip within a few pixels
+    }
+
+    #[test]
+    fn temperature_slider_clamps_and_rounds_to_kelvin_steps() {
+        assert_eq!(super::kelvin_at(-0.1), 3000);
+        assert_eq!(super::kelvin_at(0.51), 4800);
+        assert_eq!(super::kelvin_at(1.5), 6500);
     }
 
     #[test]
