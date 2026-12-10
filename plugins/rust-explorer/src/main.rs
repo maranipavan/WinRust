@@ -61,7 +61,10 @@ fn follow_wallpaper(h: HWND) {
     if WALL_STAMP.replace(Some(now.clone())).is_some_and(|old| old != now) {
         winrust_common::wallpaper::bmp(true);
         reload_wall();
-        unsafe { InvalidateRect(h, ptr::null(), 1) };
+        unsafe {
+            InvalidateRect(h, ptr::null(), 1);
+            desk::refresh_workerw();
+        }
         let list = ST.with_borrow(|st| st.list);
         unsafe { InvalidateRect(list, ptr::null(), 1) };
     }
@@ -2195,9 +2198,17 @@ mod desk {
         if WORKERW.get() != 0 && IsWindow(WORKERW.get() as HWND) != 0 { return; }
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(h, &mut r);
-        let ww = CreateWindowExW(0, w("WorkerW").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, r.right, r.bottom, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
+        let ww = CreateWindowExW(0, w("WorkerW").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, r.right, r.bottom, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
+        if ww.is_null() { return; }
         SetWindowPos(ww, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // under the icon list
         WORKERW.set(ww as isize);
+    }
+
+    pub unsafe fn refresh_workerw() {
+        let host = WORKERW.get() as HWND;
+        if !host.is_null() && IsWindow(host) != 0 {
+            InvalidateRect(host, ptr::null(), 1);
+        }
     }
 
     /// Every couple of seconds: a wallpaper window inside WorkerW = live mode on, none = back to the picture.
@@ -2248,6 +2259,34 @@ mod desk {
     mod tests {
         use super::Grid;
         use std::collections::HashSet;
+
+        #[test]
+        fn wallpaper_host_preserves_z_order_and_tracks_renderer_lifetime() {
+            use super::*;
+            unsafe {
+                let instance = GetModuleHandleW(ptr::null());
+                let class = w("WorkerW");
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(workerw_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() });
+                let window = |parent: HWND, style| CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), style, 0, 0, 64, 64, parent, ptr::null_mut(), instance, ptr::null());
+                let desktop = window(ptr::null_mut(), WS_POPUP);
+                let icons = window(desktop, WS_CHILD | WS_VISIBLE);
+                assert!(!desktop.is_null() && !icons.is_null());
+                spawn_workerw(desktop);
+                let host = FindWindowExW(desktop, ptr::null_mut(), class.as_ptr(), ptr::null());
+                assert!(!host.is_null());
+                assert_eq!(GetWindow(icons, GW_HWNDNEXT), host);
+                spawn_workerw(desktop);
+                assert_eq!(WORKERW.get(), host as isize);
+                let renderer = window(host, WS_CHILD | WS_VISIBLE);
+                assert!(!renderer.is_null());
+                check_live(icons);
+                assert!(LIVE.get());
+                DestroyWindow(renderer);
+                check_live(icons);
+                assert!(!LIVE.get());
+                DestroyWindow(desktop);
+            }
+        }
 
         #[test]
         fn grid_cells() {
@@ -2361,6 +2400,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     // grey (not ClearType) smoothing: on a live wallpaper the labels sit on a colour key, where ClearType leaves coloured fringes
                     // like explorer's desktop: wallpaper apps look for a SHELLDLL_DefView under Progman
                     CreateWindowExW(0, w("SHELLDLL_DefView").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
+                    // A renderer can discover the wallpaper host immediately at startup.
+                    // Some clients enumerate Progman children without sending 0x052C first.
+                    desk::spawn_workerw(h);
                     watch_desktop(h as isize);
                     SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
                 } else {
