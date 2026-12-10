@@ -471,13 +471,20 @@ pub fn gdiplus_start() {
 
 /// Fills `r` (right / bottom exclusive) in `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased.
 pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
+    fill_alpha(dc, r, c, rad, 1.0);
+}
+
+unsafe fn fill_alpha(dc: HDC, r: RECT, c: u32, rad: i32, opacity: f32) {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+    if alpha == 0 { return; }
     let rad = if winrust_common::style::style().square() { 0 } else { rad };
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if wd <= 0.0 || ht <= 0.0 { return; }
     let mut g: *mut GpGraphics = ptr::null_mut();
-    if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
-        let b = CreateSolidBrush(c);
+    if (rad <= 0 && alpha == 255) || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        let color = if alpha == 255 { c } else { mix(GetPixel(dc, (r.left + r.right) / 2, (r.top + r.bottom) / 2), c, opacity) };
+        let b = CreateSolidBrush(color);
         if rad <= 0 {
             FillRect(dc, &r, b);
         } else {
@@ -494,13 +501,17 @@ pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     let (x, y, d) = (r.left as f32, r.top as f32, (rad as f32).min(wd).min(ht));
     let mut path: *mut GpPath = ptr::null_mut();
     GdipCreatePath(FillModeAlternate, &mut path);
-    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, x + wd - d, y, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, x + wd - d, y + ht - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, x, y + ht - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
+    if rad <= 0 {
+        GdipAddPathRectangle(path, x, y, wd, ht);
+    } else {
+        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+        GdipAddPathArc(path, x + wd - d, y, d, d, 270.0, 90.0);
+        GdipAddPathArc(path, x + wd - d, y + ht - d, d, d, 0.0, 90.0);
+        GdipAddPathArc(path, x, y + ht - d, d, d, 90.0, 90.0);
+        GdipClosePathFigure(path);
+    }
     let mut br: *mut GpSolidFill = ptr::null_mut();
-    GdipCreateSolidFill(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
+    GdipCreateSolidFill((alpha << 24) | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
     GdipFillPath(g, br as *mut GpBrush, path);
     GdipDeleteBrush(br as *mut GpBrush);
     GdipDeletePath(path);
@@ -1001,7 +1012,7 @@ unsafe fn paint_nav(hwnd: HWND) {
     let cur = ST.with(|c| c.try_borrow().ok().map(|s| s.dir.to_string_lossy().to_lowercase())).unwrap_or_default();
     let hot = NAVHOT.get();
     NAV.with_borrow(|n| {
-        let here = n.iter().enumerate().filter(|(_, it)| !it.path.as_os_str().is_empty() && cur.starts_with(&it.path.to_string_lossy().to_lowercase())).max_by_key(|(_, it)| it.path.as_os_str().len()).map(|(i, _)| i);
+        let here = n.iter().enumerate().filter(|(_, it)| !it.path.as_os_str().is_empty() && Path::new(&cur).starts_with(it.path.to_string_lossy().to_lowercase())).max_by_key(|(_, it)| it.path.as_os_str().len()).map(|(i, _)| i);
         let mut y = sc(8) - NAVSCROLL.get();
         for (i, it) in n.iter().enumerate() {
             if it.path.as_os_str().is_empty() {
@@ -1014,7 +1025,10 @@ unsafe fn paint_nav(hwnd: HWND) {
             let r = rc(sc(8), y, cr.right - sc(8), y + hgt);
             let (th, ta) = (hv(5000 + i as i32, hot == i as i32), hv(6000 + i as i32, here == Some(i)));
             let p = press_t(5000 + i as i32);
-            if th.max(ta) > 0.01 || p > 0.0 { fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.3 * p), sc(10)); }
+            // Composite over the painted sidebar. Fading an opaque base color briefly covers the backdrop.
+            fill_alpha(dc, r, pal().hover, sc(10), th);
+            fill_alpha(dc, r, pal().active, sc(10), ta);
+            fill_alpha(dc, r, pal().accent, sc(10), 0.3 * p);
             if ta > 0.01 { fill(dc, rc(r.left, y + sc(10), r.left + sc(3), y + hgt - sc(10)), mix(pal().active, pal().accent, ta), sc(3)); }
             let line = rc(r.left, y, r.right, y + sc(NAV_ROW)); // the title line (a drive has its usage bar below it)
             SelectObject(dc, f_glyph);
