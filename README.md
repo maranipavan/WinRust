@@ -110,6 +110,22 @@ On the WinRust desktop, right-click empty space and enable **Use WinRust theme f
 
 Every change is reversible: uninstall puts back the values that were there before.
 
+### Custom file menu commands
+
+With the simple file menu enabled in Explorer preferences, add commands to `%APPDATA%\WinRust\file-menu.json`. Each entry appears in file and folder menus in the order listed. Use an absolute executable path and one JSON string per argument.
+
+```json
+[
+  {
+    "label": "Open in Notepad",
+    "program": "C:\\Windows\\System32\\notepad.exe",
+    "args": ["@sel.path"]
+  }
+]
+```
+
+`@sel.path` is the first selected path, `@sel.paths` passes every selected path as a separate argument, and `@sel.dir` is the selected directory or the first file’s parent. Each placeholder occupies a whole argument. WinRust reads this personal configuration in a non-elevated file manager. Changes take effect the next time you open the menu.
+
 ## Styles
 
 The gear at the left end of the bar opens **Bar settings**; a style picked on its **Theme** page applies at once to the bar, the file manager (rust-explorer) and the search window (Alt+Space):

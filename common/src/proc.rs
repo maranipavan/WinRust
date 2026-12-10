@@ -144,15 +144,20 @@ pub fn kill_shell_explorers() {
 
 /// Whether this process runs with an elevated (administrator) token.
 pub fn elevated() -> bool {
+    token_elevation().unwrap_or(false)
+}
+
+/// Returns None when the process token cannot be inspected.
+pub fn token_elevation() -> Option<bool> {
     use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
     let (mut t, mut e, mut n) = (null_mut(), TOKEN_ELEVATION { TokenIsElevated: 0 }, 0u32);
     unsafe {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
-            return false;
+            return None;
         }
         let ok = GetTokenInformation(t, TokenElevation, &mut e as *mut _ as _, size_of::<TOKEN_ELEVATION>() as u32, &mut n);
         CloseHandle(t);
-        ok != 0 && e.TokenIsElevated != 0
+        (ok != 0).then_some(e.TokenIsElevated != 0)
     }
 }
 
