@@ -4288,6 +4288,18 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--calendar-read") {
         std::process::exit(if agenda::worker() { 0 } else { 1 });
     }
+    // Shortcuts and search-card mods can ask the existing bar to open its switcher.
+    // Exit before taskbar replacement, mutex acquisition or any other shell setup.
+    if std::env::args().nth(1).as_deref() == Some("--window-grid") {
+        unsafe {
+            let bar = FindWindowW(wide("topbar").as_ptr(), null());
+            if bar.is_null() { std::process::exit(1); }
+            let mut pid = 0;
+            GetWindowThreadProcessId(bar, &mut pid);
+            AllowSetForegroundWindow(pid);
+            std::process::exit(if PostMessageW(bar, WIN_TAB, 0, 0) != 0 { 0 } else { 1 });
+        }
+    }
     unsafe {
         if std::env::args().any(|a| a == "--restore") {
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));

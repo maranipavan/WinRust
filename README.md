@@ -110,6 +110,16 @@ On the WinRust desktop, right-click empty space and enable **Use WinRust theme f
 
 Every change is reversible: uninstall puts back the values that were there before.
 
+### Window switcher shortcut
+
+With the search card and topbar installed, add this line to a text file in `%APPDATA%\WinRust\mods`, then open the search card once to reload it. Replace the key combination with your preferred available shortcut and adjust the path if Program Files is on another drive.
+
+```text
+hotkey Ctrl+Alt+G = "C:\Program Files\topbar\topbar.exe" --window-grid
+```
+
+The command opens or dismisses the running bar’s window grid. It can also be the target of a Windows shortcut.
+
 ### Custom file menu commands
 
 With the simple file menu enabled in Explorer preferences, add commands to `%APPDATA%\WinRust\file-menu.json`. Each entry appears in file and folder menus in the order listed. Use an absolute executable path and one JSON string per argument.
