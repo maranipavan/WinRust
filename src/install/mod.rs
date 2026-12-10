@@ -121,7 +121,9 @@ pub(crate) fn checkpoint() -> Result<(), String> {
 pub(crate) fn install_plugin(i: usize, restore: &std::sync::Once) -> Result<String, String> {
     let p = &PLUGINS[i];
     let (inst, uninst) = p.actions.ok_or(t!("установка недоступна", "installation is not available", ja: "インストールは利用できません", pt: "a instalação não está disponível", zh: "安装不可用"))?;
-    init().inspect_err(|e| log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", p.name)))?; // before anything is written: no user, no install
+    if !shared_app(p.name) {
+        init().inspect_err(|e| log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", p.name)))?;
+    }
     log(&format!("{}: checking installed component", p.name));
     let was = (p.installed)(); // already installed = an update: a failure must not remove the working copy
     WARN.lock().unwrap().clear();

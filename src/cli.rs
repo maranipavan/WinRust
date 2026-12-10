@@ -47,6 +47,14 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             words.push(a);
         }
     }
+    let all_users = words.contains(&"--all-users");
+    if all_users {
+        words.retain(|&w| w != "--all-users");
+        if words.first() != Some(&"install") || lang_arg.is_some() {
+            say("Usage: plugin-launcher install --all-users [rust-explorer-app photoview rust-settings wiztree] --yes");
+            return 2;
+        }
+    }
     let find = |n: &str| PLUGINS.iter().position(|p| p.name == n);
     if let Some(code) = &lang_arg {
         let l = i18n::Lang::parse(code);
@@ -62,11 +70,20 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             }
             return 0;
         }
-        ["install", names @ ..] if !names.is_empty() => {
+        ["install", names @ ..] if all_users || !names.is_empty() => {
             // Order of the table, so topbar comes before rust-explorer if both are requested.
             let mut idx = Vec::new();
+            if all_users && names.is_empty() {
+                idx.extend(0..PLUGINS.len());
+                idx.retain(|&i| shared_app(PLUGINS[i].name));
+            }
             for n in names {
                 match *n {
+                    "all" if all_users => idx.extend((0..PLUGINS.len()).filter(|&i| shared_app(PLUGINS[i].name))),
+                    n if all_users && !shared_app(n) => {
+                        say(&format!("{n} is unavailable for all-user provisioning. Supported apps: rust-explorer-app, photoview, rust-settings, wiztree."));
+                        return 2;
+                    }
                     "all" => idx.extend(ready().filter(|&i| selected_by_default(PLUGINS[i].name, false))),
                     n => match find(n) {
                         Some(i) => idx.push(i),

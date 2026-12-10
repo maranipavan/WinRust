@@ -217,6 +217,7 @@ Result: `target\release\plugin-launcher.exe`, with every plugin inside. Close a 
 From a terminal **with administrator rights**:
 ```
 plugin-launcher list
+plugin-launcher install --all-users [<plugin>...] --yes
 plugin-launcher install <plugin>... --yes (one or more names, or `all` for the default components; without --yes it only prints warnings)
 plugin-launcher update <plugin>|all        (reinstall from payload\ next to the exe)
 plugin-launcher uninstall <plugin>
@@ -224,6 +225,9 @@ plugin-launcher rollback --yes           (remove everything)
 plugin-launcher try [minutes]            (the bar for 15 min from a temporary folder, then everything as it was)
 plugin-launcher autoupdate               (one update check now: what the WinRust-update task runs)
 ```
+
+For an audit-mode Windows image, run `plugin-launcher install --all-users --yes` from an elevated prompt before sealing the image. It installs WinRust Explorer (standalone), Photo Viewer, Settings and Disk in Program Files with shortcuts in the common Start menu. Existing and future users can launch them. To install a subset, name the components, for example `plugin-launcher install --all-users photoview wiztree --yes`. Remove a shared app with `plugin-launcher uninstall <plugin>`. Shell replacement and session-specific components use the regular installer in the target user's session.
+
 
 To include `rust-explorer` in a fresh bulk install, run `plugin-launcher install all rust-explorer --yes`. If `topbar` is already installed, you can install `rust-explorer` on its own.
 Several plugins in one command are installed in the table's order (topbar before rust-explorer); one that fails does not stop the rest. Exit codes: 0 success, 1 error (at least one plugin failed), 2 bad arguments or no `--yes`. With no arguments the window opens. Install log: `%ProgramData%\plugin-launcher\install.log`.

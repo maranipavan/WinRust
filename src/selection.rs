@@ -6,6 +6,12 @@ pub(crate) fn selected_by_default(name: &str, installed: bool) -> bool {
     name != RUST_EXPLORER || installed
 }
 
+/// Programs whose installer writes a shared executable and common Start shortcut
+/// without configuring a particular user's session. Keep new components opt-in.
+pub(crate) fn shared_app(name: &str) -> bool {
+    matches!(name, "rust-explorer-app" | "rust-settings" | "photoview" | "wiztree")
+}
+
 /// The "Express" choice of the window: the recommended components (not the Explorer replacement, never the extras), and
 /// everything already installed stays (express never removes anything).
 pub(crate) fn express_pick(name: &str, bulk: bool, installed: bool) -> bool {
@@ -32,6 +38,16 @@ pub(crate) fn linked(name: &str, on: bool) -> Option<(&'static str, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_install_only_selects_standalone_apps() {
+        for name in ["rust-explorer-app", "rust-settings", "photoview", "wiztree"] {
+            assert!(shared_app(name));
+        }
+        for name in [RUST_EXPLORER, "rust-search", "topbar", "rtaskmgr-win32", "debloat", "purge", "unknown"] {
+            assert!(!shared_app(name));
+        }
+    }
 
     #[test]
     fn plan_touches_only_the_difference() {
