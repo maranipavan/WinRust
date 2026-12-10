@@ -105,11 +105,27 @@ unsafe fn axis_len() -> i32 {
 fn dock_gap() -> i32 {
     if dock() { sc(8) } else { 0 }
 }
+thread_local! { static DOCK_WIDTH: Cell<i32> = const { Cell::new(0) }; }
+
+fn fit_dock(screen: i32, minimum: i32, controls: i32, buttons: i32, button_width: i32) -> i32 {
+    (screen * 3 / 5).max(minimum).max(controls + buttons * button_width).min(screen)
+}
+
+fn preferred_dock_width(screen: i32) -> i32 {
+    let controls = clock_w() + sys_w() + widgets::width() + sc(32) * power_keys().len() as i32
+        + sc(24) * tray_count() as i32 + sc(if opt(Opt::NoGear) == 0 { GEAR_X.0 + GEAR_X.1 + 32 } else { 32 });
+    let count = (primary_n() + lead_keys().len()) as i32;
+    let labels = if opt(Opt::NeverCombine) != 0 {
+        BTNS.with_borrow(|b| b.iter().take(PRIMARY_N.get()).filter(|app| app.title.is_some()).count()) as i32 * sc(80)
+    } else { 0 };
+    fit_dock(screen, sc(720), controls + labels, count, sc(44 + bar_size_delta()) + sc(4))
+}
+
 /// Screen x and width of the bar: the whole screen, or the dock in the middle.
 unsafe fn bar_x_w() -> (i32, i32) {
     let cx = GetSystemMetrics(SM_CXSCREEN);
     if dock() {
-        let w = (cx * 3 / 5).max(sc(720)).min(cx);
+        let w = DOCK_WIDTH.get().max(sc(720)).min(cx);
         ((cx - w) / 2, w)
     } else {
         (0, cx)
@@ -336,8 +352,9 @@ fn sc(v: i32) -> i32 {
 fn icon_sc(v: i32) -> i32 {
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
+fn bar_size_delta() -> i32 { [-6, 0, 8, 24][i18n::style::bar_size() as usize] }
 fn bar_h() -> i32 {
-    let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
+    let d = bar_size_delta(); // small / normal / large
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
@@ -1026,6 +1043,7 @@ unsafe fn hide_taskbar_if_shown() {
 
 /// Reserves a strip on the bar's screen edge so maximized windows stay clear of it.
 unsafe fn place(hwnd: HWND) {
+    if dock() { DOCK_WIDTH.set(preferred_dock_width(GetSystemMetrics(SM_CXSCREEN))); }
     apply_opacity(hwnd);
     let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
     let mut ab: APPBARDATA = zeroed();
@@ -1870,6 +1888,10 @@ fn refresh_status() {
         let ok = GetSystemPowerStatus(&mut p) != 0 && p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100;
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
         read_volume();
+        if dock() && preferred_dock_width(GetSystemMetrics(SM_CXSCREEN)) != DOCK_WIDTH.get() {
+            let bar = BAR.load(Relaxed) as HWND;
+            if !bar.is_null() { place(bar); }
+        }
         let up = !find_other("Shell_TrayWnd").is_null();
         NATIVE_LANG_SWITCHER_UP.store(native_language_switcher_available(up), Relaxed);
         if EXPLORER_UP.swap(up, Relaxed) && !up {
@@ -2229,8 +2251,11 @@ fn layout(w: i32) -> Layout {
     let btns_len = primary_n() as i32;
     let lead = lead_keys().len() as i32;
     let total_n = btns_len + lead; // + the search and Task View slots
-    let compact = sc(44 + [-6, 0, 8][i18n::style::bar_size() as usize % 3]);
-    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), compact);
+    let compact = sc(44 + bar_size_delta());
+    let button_room = if dock() {
+        w - margin - sc(if opt(Opt::NoGear) != 0 { GEAR_X.0 } else { GEAR_X.0 + GEAR_X.1 + 6 })
+    } else { w - 2 * margin };
+    let bw = (((button_room + gap) / total_n.max(1)) - gap).clamp(sc(16), compact);
     let group_n = total_n - i32::from(sl);
     let (start_left_x, gear_x) = if sl {
         let sx = sc(GEAR_X.0);
@@ -2405,7 +2430,7 @@ unsafe fn bar_anim(hwnd: HWND) {
 
 unsafe fn bar_step(hwnd: HWND) {
     // hides for a fullscreen game or video, and with "auto-hide" on while the pointer is away (never otherwise: not over the desktop, not in any style)
-    let target = if FULLSCREEN.load(Relaxed) || (i18n::style::autohide() && DESK_HIDE.load(Relaxed)) { 0.0 } else { 1.0 };
+    let target = if FULLSCREEN.load(Relaxed) || (DESK_HIDE.load(Relaxed)) { 0.0 } else { 1.0 };
     let now = now_ms();
     let dt = now.saturating_sub(BAR_T.replace(now)).min(50) as f32;
     let p = BAR_P.get();
@@ -2568,27 +2593,17 @@ thread_local! {
     static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
 }
 
-/// The dock is in the way of the window in front (one dragged down under it): it hides like over the
-/// desktop and comes back when the pointer touches the bottom edge.
+/// In dock mode, a maximized foreground window on the primary monitor uses the space under the dock.
 unsafe fn dock_covered() -> bool {
-    if !dock() {
-        return false;
-    }
+    if !dock() { return false; }
     let fg = GetForegroundWindow();
-    // a maximized window never hides the dock (it could stay gone until the window was restored)
-    if fg.is_null() || IsIconic(fg) != 0 || IsZoomed(fg) != 0 || fg == BAR.load(Relaxed) as HWND || fly::any_open() {
-        return false;
-    }
-    let mut r: RECT = zeroed();
-    GetWindowRect(fg, &mut r);
-    let (x, w) = bar_x_w();
-    let top = GetSystemMetrics(SM_CYSCREEN) - bar_h() - dock_gap();
-    r.bottom > top && r.right > x && r.left < x + w
+    !fg.is_null() && IsZoomed(fg) != 0 && IsIconic(fg) == 0
+        && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
 }
 
 /// A bar that should be on screen but is hidden or off its edge (a late display change at boot) is put back (#287).
 unsafe fn keep_in_place(hwnd: HWND) {
-    if FULLSCREEN.load(Relaxed) || i18n::style::autohide() {
+    if FULLSCREEN.load(Relaxed) || i18n::style::autohide() || DESK_HIDE.load(Relaxed) {
         return;
     }
     if BAR_P.get() < 1.0 {
@@ -4630,6 +4645,14 @@ mod tests {
         assert_eq!(as_pinned_exe(rx, ex, true), ex); // the pin the user clicks gets the windows
         assert_eq!(as_pinned_exe(rx, ex, false), rx); // no such pin: the file manager's own pin keeps them
         assert_eq!(as_pinned_exe(r"c:\tools\other.exe", ex, true), r"c:\tools\other.exe");
+    }
+
+    #[test]
+    fn floating_dock_expands_before_shrinking_its_buttons() {
+        assert_eq!(super::fit_dock(1440, 720, 300, 5, 48), 864);
+        assert_eq!(super::fit_dock(1440, 720, 300, 18, 48), 1164);
+        assert_eq!(super::fit_dock(1440, 720, 300, 40, 48), 1440);
+        assert_eq!(super::fit_dock(640, 720, 300, 5, 48), 640);
     }
 
     #[test]
