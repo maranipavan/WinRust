@@ -595,6 +595,7 @@ dependencies = [
  "ed25519-dalek",
  "embed-resource",
  "sha2",
+ "windows 0.62.2",
  "windows-sys",
  "winrust-common",
 ]

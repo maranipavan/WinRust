@@ -102,7 +102,7 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             // one that fails or is already there does not stop the rest
             let mut failed = false;
             for i in idx {
-                if (PLUGINS[i].installed)() {
+                if !all_users && (PLUGINS[i].installed)() {
                     say(&tf!("{} уже установлен", "{} is already installed", ja: "{} はインストール済みです", pt: "{} já está instalado", zh: "{} 已经安装", PLUGINS[i].name));
                     continue;
                 }

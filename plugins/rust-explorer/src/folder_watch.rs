@@ -30,12 +30,12 @@ pub(super) fn follow(window: HWND, dir: &Path) {
     }
 }
 
-pub(super) unsafe fn poll(window: HWND) {
+pub(super) fn poll(window: HWND) {
     let list = ST.with_borrow(|s| s.list);
-    if put(list, LVM_GETEDITCONTROL, 0, 0) != 0 || !GetCapture().is_null() || GetKeyState(1) < 0 { return; }
+    if put(list, LVM_GETEDITCONTROL, 0, 0) != 0 || unsafe { !GetCapture().is_null() || GetKeyState(1) < 0 } { return; }
     let Some(handle) = WATCH.with_borrow(|w| w.as_ref().map(|w| w.handle)) else { return; };
-    if WaitForSingleObject(handle, 0) != WAIT_OBJECT_0 { return; }
-    if FindNextChangeNotification(handle) == 0 { stop(window); }
+    if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0 { return; }
+    if unsafe { FindNextChangeNotification(handle) } == 0 { stop(window); }
     let mut selected = HashSet::new();
     let mut i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
     while i >= 0 {
@@ -52,7 +52,7 @@ pub(super) unsafe fn poll(window: HWND) {
         (state != 0).then_some((i, state))
     }).collect());
     for (i, state) in restore {
-        let item = LVITEMW { state, stateMask: LVIS_SELECTED | LVIS_FOCUSED, ..std::mem::zeroed() };
+        let item = LVITEMW { state, stateMask: LVIS_SELECTED | LVIS_FOCUSED, ..unsafe { std::mem::zeroed() } };
         put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
     }
 }

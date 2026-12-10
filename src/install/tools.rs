@@ -31,7 +31,7 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
         let dst = dir.join(exe);
         put(&d.join(exe), &dst)?;
         if let Some(n) = lnk {
-            soft(&tf!("ярлык «{n}» в меню Пуск не создан, поиск его не увидит", "Start menu shortcut '{n}' was not created, search will not find it", ja: "スタート メニューのショートカット '{n}' を作成できませんでした。検索で見つかりません", pt: "O atalho '{n}' do menu Iniciar não foi criado; a pesquisa não o encontrará", zh: "开始菜单快捷方式「{n}」未创建，搜索将找不到它"), shortcut(&start_lnk(n), &dst, ""));
+            shortcut(&start_lnk(n), &dst, "")?;
         }
         Ok(())
     })
@@ -42,6 +42,9 @@ pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<()
         let _ = fs::remove_file(start_lnk(n));
     }
     let _ = run("taskkill", &["/f", "/im", exe]);
+    if lnk.is_some() {
+        return super::retry::remove_owned_file(dir, exe);
+    }
     match super::retry_file_operation(|| fs::remove_dir_all(dir)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -82,7 +85,7 @@ pub(crate) fn files_install() -> Result<(), String> {
         fs::create_dir_all(files_dir()).map_err(|e| e.to_string())?;
         let dst = files_dir().join(FILES_EXE);
         put(&d.join("rust-explorer.exe"), &dst)?;
-        soft("WinRust Explorer", shortcut(&start_lnk("WinRust Explorer"), &dst, ""));
+        shortcut(&start_lnk("WinRust Explorer"), &dst, "")?;
         Ok(())
     })
 }
@@ -97,7 +100,7 @@ pub(crate) fn wz_install() -> Result<(), String> {
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let dst = dir.join(i18n::DISK_TOOL_EXE);
         put(&payload.join(i18n::DISK_TOOL_EXE), &dst)?;
-        soft("WinRust Disk", shortcut(&start_lnk("WinRust Disk"), &dst, ""));
+        shortcut(&start_lnk("WinRust Disk"), &dst, "")?;
         Ok(())
     })
 }

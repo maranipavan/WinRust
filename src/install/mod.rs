@@ -43,11 +43,38 @@ pub(crate) fn program_data() -> PathBuf {
 
 /// Start Menu shortcut: search and the bar's Start panel list Start Menu shortcuts only.
 pub(crate) fn start_lnk(name: &str) -> PathBuf {
-    program_data().join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk"))
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_CommonPrograms, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+    let folder = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_CommonPrograms, KF_FLAG_DEFAULT, None).ok().map(|raw| {
+            let path = PathBuf::from(OsString::from_wide(raw.as_wide()));
+            CoTaskMemFree(Some(raw.0.cast()));
+            path
+        })
+    }.unwrap_or_else(|| program_data().join(r"Microsoft\Windows\Start Menu\Programs"));
+    folder.join(format!("{name}.lnk"))
 }
 
 pub(crate) fn shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), String> {
-    run("powershell", &["-NoProfile", "-Command", &format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{args}'; $s.Save()", lnk.display(), target.display())])
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::{Interface, PCWSTR}, Win32::{Foundation::RPC_E_CHANGED_MODE, System::Com::*, UI::Shell::{IShellLinkW, ShellLink}}};
+
+    if let Some(parent) = lnk.parent() { fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?; }
+    let wide_path = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (file, program) = (wide_path(lnk), wide_path(target));
+    let arguments = args.encode_utf16().chain([0]).collect::<Vec<_>>();
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if init.is_err() && init != RPC_E_CHANGED_MODE { return Err(init.message()); }
+        let result = (|| -> windows::core::Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(PCWSTR(program.as_ptr()))?;
+            link.SetArguments(PCWSTR(arguments.as_ptr()))?;
+            link.cast::<IPersistFile>()?.Save(PCWSTR(file.as_ptr()), true)
+        })();
+        if init.is_ok() { CoUninitialize(); }
+        result.map_err(|e| format!("{}: {e}", lnk.display()))
+    }
 }
 
 pub(crate) fn log(s: &str) {
