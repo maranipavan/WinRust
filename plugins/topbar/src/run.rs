@@ -1,6 +1,7 @@
 //! topbar: run (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+static TASK_VIEW_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_DOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // LWin 1, RWin 2, from every event the hook sees
 
@@ -74,6 +75,20 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+            // Explorer handles its own Win+Tab. Own the complete Tab press when we handle it,
+            // even when Win is released first or the key starts repeating.
+            if k.vkCode == u32::from(VK_TAB) {
+                if !down0 {
+                    if TASK_VIEW_KEY_DOWN.swap(false, Relaxed) { return 1; }
+                } else if TASK_VIEW_KEY_DOWN.load(Relaxed) {
+                    return 1;
+                } else if !EXPLORER_UP.load(Relaxed) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                    TASK_VIEW_KEY_DOWN.store(true, Relaxed);
+                    WIN_ALONE.store(false, Relaxed);
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_TAB, 0, 0);
+                    return 1;
+                }
+            }
             // Ctrl+Alt+T runs the same tiling action as the bar settings window, once per key press.
             if k.vkCode == b'T' as u32 {
                 if !down0 {

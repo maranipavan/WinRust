@@ -171,6 +171,7 @@ const TOAST: u32 = WM_APP + 20; // posted by notif::poll: new notifications wait
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
+const WIN_TAB: u32 = WM_APP + 22;
 const WIN_EMOJI: u32 = WM_APP + 21;
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
@@ -3664,6 +3665,24 @@ unsafe fn open_launcher() -> bool {
     true
 }
 
+unsafe fn toggle_window_grid() {
+    if IsWindowVisible(SWWND.get()) != 0 {
+        SWITCHING.store(false, Relaxed);
+        alt_done(true);
+    } else {
+        SWITCHING.store(true, Relaxed);
+        alt_tab(false);
+    }
+}
+
+unsafe fn task_view() {
+    if find_other("Shell_TrayWnd").is_null() {
+        toggle_window_grid();
+    } else {
+        keys(&[VK_LWIN, VK_TAB]);
+    }
+}
+
 /// Right click on Start: the Win+X menu (Explorer's own is gone with the bar).
 unsafe fn start_menu() {
     let bar = BAR.load(Relaxed) as HWND;
@@ -3705,7 +3724,7 @@ unsafe fn start_menu() {
             }
             "!run" => run_box(),
             "!desktop" => winrust_common::desktop::toggle(),
-            "!taskview" => keys(&[VK_LWIN, VK_TAB]), // virtual desktops (#83)
+            "!taskview" => task_view(), // virtual desktops (#83)
             "!lock" => quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])),
             "!sleep" => fly::sleep_now(),
             "!hibernate" => quiet(Command::new("shutdown").arg("/h")),
@@ -3907,18 +3926,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 fly::toggle(fly::Kind::Start);
             }
         }
-        // virtual desktops (#83). Task View lives in explorer's shell: without it Win+Tab does nothing (#120), so the button
-        // opens our window grid instead (the Alt+Tab one: click a card, arrows + Enter, Esc or the button again closes)
-        TASKVIEW if left && !find_other("Shell_TrayWnd").is_null() => keys(&[VK_LWIN, VK_TAB]),
-        TASKVIEW if left => {
-            if IsWindowVisible(SWWND.get()) != 0 {
-                SWITCHING.store(false, Relaxed);
-                alt_done(true);
-            } else {
-                SWITCHING.store(true, Relaxed);
-                alt_tab(false);
-            }
-        }
+        TASKVIEW if left => task_view(),
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
@@ -4113,6 +4121,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(),
+        WIN_TAB => toggle_window_grid(),
         WIN_EMOJI => emoji::show(hwnd),
         WIN_V => {
             let (x, w) = bar_x_w();
