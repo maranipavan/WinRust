@@ -208,7 +208,43 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
 }
 
 thread_local! {
+    // Process notified by the last click, deadline to discover its panel, and the panel being used.
+    static ACTIVE_PANEL: Cell<(u32, u64, HWND)> = const { Cell::new((0, 0, null_mut())) };
     static LAST_CLICK: Cell<(usize, u32, u32)> = const { Cell::new((0, 0, 0)) }; // (icon window, icon id, tick) of the last left click
+}
+
+fn panel_style(style: u32, extended: u32, owned: bool) -> bool {
+    extended & WS_EX_TOOLWINDOW != 0 || (style & WS_POPUP != 0 && (owned || style & WS_CAPTION == 0))
+}
+
+/// Keep the bar shown while the tray application's panel is focused or under the pointer.
+/// Discard the click once the panel closes so ordinary application windows keep auto-hide.
+pub(crate) unsafe fn panel_in_use(pt: POINT) -> bool {
+    let (pid, deadline, panel) = ACTIVE_PANEL.get();
+    if pid == 0 { return false; }
+    let foreground = GetForegroundWindow();
+    let under_mouse = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+    if !panel.is_null() {
+        let mut owner_pid = 0;
+        GetWindowThreadProcessId(panel, &mut owner_pid);
+        if owner_pid == pid && IsWindowVisible(panel) != 0 && IsIconic(panel) == 0
+            && (panel == foreground || panel == under_mouse) {
+            return true;
+        }
+    } else if now_ms() <= deadline {
+        for h in [foreground, under_mouse] {
+            if h.is_null() || IsWindowVisible(h) == 0 || IsIconic(h) != 0 || IsZoomed(h) != 0 { continue; }
+            let mut owner_pid = 0;
+            GetWindowThreadProcessId(h, &mut owner_pid);
+            if owner_pid == pid && panel_style(GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32, !GetWindow(h, GW_OWNER).is_null()) {
+                ACTIVE_PANEL.set((pid, deadline, h));
+                return true;
+            }
+        }
+        return false;
+    }
+    ACTIVE_PANEL.set((0, 0, null_mut()));
+    false
 }
 
 /// Posts the same messages explorer would for a click on the icon; the app shows its own window or menu.
@@ -219,6 +255,7 @@ pub(crate) unsafe fn tray_click(t: (HWND, u32, u32, u32), left: bool) {
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, &mut pid);
+    ACTIVE_PANEL.set((pid, now_ms() + 2000, null_mut()));
     AllowSetForegroundWindow(pid); // so the app can bring its popup menu to the front
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
@@ -338,3 +375,17 @@ mod tests {
 }
 
 // ---------- tray overflow flyout (the chevron): every icon, click / right click work as in the real tray ----------
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+
+    #[test]
+    fn tray_panels_include_custom_popups_and_exclude_normal_app_frames() {
+        assert!(panel_style(WS_POPUP, 0, false));
+        assert!(panel_style(WS_POPUP | WS_CAPTION, 0, true));
+        assert!(panel_style(WS_CAPTION, WS_EX_TOOLWINDOW, true));
+        assert!(!panel_style(WS_OVERLAPPEDWINDOW, 0, false));
+        assert!(!panel_style(WS_POPUP | WS_CAPTION, 0, false));
+    }
+}
