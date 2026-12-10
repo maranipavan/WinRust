@@ -66,7 +66,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             let bit = if next { 2 } else { 1 };
             if !down0 {
                 if DESKTOP_ARROWS.fetch_and(!bit, Relaxed) & bit != 0 { return 1; }
-            } else if !EXPLORER_UP.load(Relaxed) && (GetAsyncKeyState(VK_LWIN as i32) < 0 || GetAsyncKeyState(VK_RWIN as i32) < 0)
+            } else if desks::SHORTCUT_SUPPORTED.load(Relaxed) && !EXPLORER_UP.load(Relaxed) && (GetAsyncKeyState(VK_LWIN as i32) < 0 || GetAsyncKeyState(VK_RWIN as i32) < 0)
                 && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetAsyncKeyState(VK_MENU as i32) >= 0 && GetAsyncKeyState(VK_SHIFT as i32) >= 0 {
                 if DESKTOP_ARROWS.fetch_or(bit, Relaxed) & bit == 0 {
                     WIN_ALONE.store(false, Relaxed);

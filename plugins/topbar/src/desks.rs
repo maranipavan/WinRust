@@ -8,6 +8,8 @@ use std::{io::Read, os::windows::process::CommandExt, process::{Command, Stdio},
 
 const READY: u32 = WM_APP + 46;
 pub const STEP: u32 = WM_APP + 47;
+pub static SHORTCUT_SUPPORTED: AtomicBool = AtomicBool::new(false);
+pub fn check_shortcut_support() { SHORTCUT_SUPPORTED.store(compatible(), Relaxed); }
 static STEPPING: AtomicBool = AtomicBool::new(false);
 
 fn neighbor(current: usize, count: usize, next: bool) -> Option<usize> {
