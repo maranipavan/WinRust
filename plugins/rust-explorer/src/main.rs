@@ -2023,16 +2023,26 @@ mod desk {
         (-vx + desk_sides().0, -vy + desk_top())
     }
 
+    // The list view positions the icon bitmap. Its label uses the full width of the cell.
+    // Keep saved coordinates in grid units so older layouts retain the same cells.
+    fn icon_inset(list: HWND) -> i32 {
+        let spacing = (put(list, LVM_GETITEMSPACING, 0, 0) & 0xffff) as i32;
+        let images = put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0);
+        let (mut width, mut height) = (0, 0);
+        if images == 0 || unsafe { ImageList_GetIconSize(images as _, &mut width, &mut height) } == 0 { return 0; }
+        (spacing - width).max(0) / 2
+    }
+
     fn pos(list: HWND, i: usize) -> (i32, i32) {
         let mut p = POINT { x: 0, y: 0 };
         put(list, LVM_GETITEMPOSITION, i, &mut p as *mut _ as isize);
         let o = origin();
-        (p.x - o.0, p.y - o.1)
+        (p.x - o.0 - icon_inset(list), p.y - o.1)
     }
 
     fn set_pos(list: HWND, i: usize, (x, y): (i32, i32)) {
         let o = origin();
-        let p = POINT { x: x + o.0, y: y + o.1 };
+        let p = POINT { x: x + o.0 + icon_inset(list), y: y + o.1 };
         put(list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
     }
 
@@ -2306,6 +2316,33 @@ mod desk {
                 check_live(icons);
                 assert!(!LIVE.get());
                 DestroyWindow(desktop);
+            }
+        }
+
+        #[test]
+        fn leftmost_icon_label_fits_its_cell_at_two_scales() {
+            use super::*;
+            unsafe {
+                InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
+                let parent = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 640, 360, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null());
+                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, 640, 360, parent, ptr::null_mut(), ptr::null_mut(), ptr::null());
+                assert!(!list.is_null());
+                let mut title = w("A long desktop file name.txt");
+                let item = LVITEMW { mask: LVIF_TEXT | LVIF_IMAGE, pszText: title.as_mut_ptr(), ..std::mem::zeroed() };
+                assert_eq!(put(list, LVM_INSERTITEMW, 0, &item as *const _ as isize), 0);
+                for (icon, cell) in [(32, 88), (48, 132)] {
+                    let images = ImageList_Create(icon, icon, ILC_COLOR32, 1, 1);
+                    put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, images as isize);
+                    put(list, LVM_SETICONSPACING, 0, ((cell << 16) | cell) as isize);
+                    let p = POINT { x: icon_inset(list), y: 0 };
+                    put(list, LVM_SETITEMPOSITION32, 0, &p as *const _ as isize);
+                    let mut r = RECT { left: LVIR_LABEL as i32, ..std::mem::zeroed() };
+                    assert_ne!(put(list, LVM_GETITEMRECT, 0, &mut r as *mut _ as isize), 0);
+                    assert!(r.left >= 0 && r.right <= cell && r.right > r.left);
+                    put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, 0);
+                    ImageList_Destroy(images);
+                }
+                DestroyWindow(parent);
             }
         }
 
