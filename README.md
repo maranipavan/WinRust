@@ -110,6 +110,10 @@ On the WinRust desktop, right-click empty space and enable **Use WinRust theme f
 
 Every change is reversible: uninstall puts back the values that were there before.
 
+### Virtual desktops in Task View
+
+Win+Tab opens Task View. With the Windows shell active, the taskbar button opens Windows Task View. The WinRust window grid also lists desktops when the Windows virtual-desktop service is available on Windows 11 builds 26100.2605+ (26100 family) and 26200. Click a desktop tab to switch, or drag a window card onto a desktop tab to move it there. When the service is unavailable, the grid shows the windows you can switch to on the current desktop.
+
 ### Window switcher shortcut
 
 With the search card and topbar installed, add this line to a text file in `%APPDATA%\WinRust\mods`, then open the search card once to reload it. Replace the key combination with your preferred available shortcut and adjust the path if Program Files is on another drive.

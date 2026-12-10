@@ -30,6 +30,7 @@ mod quick;
 mod tray;
 mod status;
 mod run;
+mod desks;
 mod shot;
 mod lang;
 mod settings;
@@ -794,10 +795,10 @@ unsafe fn alt_tab(back: bool) {
             }
         }
         let n = v.len();
-        if n == 0 {
+        if n == 0 && !desks::active() {
             return SWITCHING.store(false, Relaxed);
         }
-        SW.set((v, if n == 1 { 0 } else if back { n - 1 } else { 1 }));
+        SW.set((v, if n <= 1 { 0 } else if back { n - 1 } else { 1 }));
         SW_MON.set(mon);
         SW_PT.set(Some(cursor()));
         // a game in mouse-look clips the pointer to a pixel at its center and re-clips it while it keeps the focus, so the
@@ -819,7 +820,7 @@ unsafe fn alt_tab(back: bool) {
         }
     } else {
         SW_PT.set(Some(cursor()));
-        SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() });
+        SW.with_borrow_mut(|(v, i)| { if !v.is_empty() { *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() }; } });
     }
     InvalidateRect(sw, null(), 0);
 }
@@ -831,9 +832,12 @@ unsafe fn sw_layout(sw: HWND) {
     let pad = sc(thumbs::GAP) + sc(4);
     let wins = SW.with_borrow(|(v, _)| v.clone());
     let k = if opt(Opt::BigAltTab) != 0 { 5 } else { 3 }; // halves: bigger than the hover previews (#190)
-    let (mut rects, tw, th) = thumbs::grid(wins.len(), scr * 9 / 10 - 2 * pad, sch * 8 / 10 - 2 * pad, sc(thumbs::CARD_W * k / 2), sc(thumbs::CARD_H * k / 2), sc(thumbs::GAP));
+    let footer = if desks::active() { sc(45) } else { 0 };
+    let (mut rects, tw, th) = thumbs::grid(wins.len(), scr * 9 / 10 - 2 * pad, sch * 8 / 10 - 2 * pad - footer, sc(thumbs::CARD_W * k / 2), sc(thumbs::CARD_H * k / 2), sc(thumbs::GAP));
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
-    let (w, h) = (tw + 2 * pad, th + 2 * pad);
+    let w = (tw + 2 * pad).max(if desks::active() { sc(360).min(scr) } else { 0 });
+    let h = th + 2 * pad + footer;
+    desks::place(sw, w, h);
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
     SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -865,6 +869,7 @@ unsafe fn alt_close() {
 
 /// Alt released: switch to the selected window (restored if minimized). Esc: just close.
 unsafe fn alt_done(cancel: bool) {
+    desks::clear();
     ShowWindow(SWWND.get(), SW_HIDE);
     KillTimer(SWWND.get(), SW_CLIP_TIMER);
     SW_CARDS.with_borrow_mut(|(r, ids)| {
@@ -895,6 +900,7 @@ unsafe fn alt_done(cancel: bool) {
 }
 
 unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if desks::handle(hwnd, msg, lp) { return 0; }
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     let at = || SW_CARDS.with_borrow(|(r, _)| thumbs::card_at(r, x, y));
     match msg {
@@ -916,7 +922,13 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
         }
+        WM_LBUTTONDOWN => {
+            if let Some(window) = at().and_then(|k| SW.with_borrow(|(wins, _)| wins.get(k).copied())) {
+                desks::press(window, x, y);
+            }
+        }
         WM_LBUTTONUP | WM_MBUTTONUP => {
+            if msg == WM_LBUTTONUP && desks::release(hwnd, x, y) { return 0; }
             let Some(k) = at() else { return 0 };
             SW.with_borrow_mut(|(_, i)| *i = k);
             let c = SW_CARDS.with_borrow(|(r, _)| thumbs::close_rect(&r[k]));
@@ -3670,6 +3682,7 @@ unsafe fn toggle_window_grid() {
         SWITCHING.store(false, Relaxed);
         alt_done(true);
     } else {
+        desks::begin();
         SWITCHING.store(true, Relaxed);
         alt_tab(false);
     }
@@ -4285,6 +4298,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-worker")) {
+        let args: Vec<_> = std::env::args().skip(2).collect();
+        std::process::exit(if desks::worker(&args).is_some() { 0 } else { 1 });
+    }
     if std::env::args().nth(1).as_deref() == Some("--calendar-read") {
         std::process::exit(if agenda::worker() { 0 } else { 1 });
     }
@@ -4392,7 +4409,7 @@ fn main() {
         TIPWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tipc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
         let swc = wide("topbar_alttab");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(sw_proc), hInstance: hi, lpszClassName: swc.as_ptr(), ..zeroed() });
-        SWWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, swc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        SWWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, swc.as_ptr(), null(), WS_POPUP | WS_CLIPCHILDREN, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
         let pvc = wide("topbar_preview");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(thumbs::pv_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: pvc.as_ptr(), ..zeroed() });
         thumbs::PVWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, pvc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
