@@ -4153,6 +4153,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(),
         WIN_TAB => toggle_window_grid(),
+        desks::STEP => desks::step(wp != 0),
         WIN_EMOJI => emoji::show(hwnd),
         WIN_V => {
             let (x, w) = bar_x_w();

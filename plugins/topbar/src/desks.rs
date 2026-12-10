@@ -7,6 +7,21 @@ use windows_sys::Win32::UI::Controls::*;
 use std::{io::Read, os::windows::process::CommandExt, process::{Command, Stdio}, time::{Duration, Instant}};
 
 const READY: u32 = WM_APP + 46;
+pub const STEP: u32 = WM_APP + 47;
+static STEPPING: AtomicBool = AtomicBool::new(false);
+
+fn neighbor(current: usize, count: usize, next: bool) -> Option<usize> {
+    if current >= count { return None; }
+    if next { (current + 1 < count).then_some(current + 1) } else { current.checked_sub(1) }
+}
+
+pub fn step(next: bool) {
+    if STEPPING.swap(true, Relaxed) { return; }
+    std::thread::spawn(move || {
+        let _ = invoke(vec![if next { "next" } else { "previous" }.into()]);
+        STEPPING.store(false, Relaxed);
+    });
+}
 type Snapshot = (String, Vec<(String, String)>); // current ID, then IDs and names in shell order
 type Reply = (usize, bool, Option<Snapshot>);
 static REPLIES: Mutex<Vec<Reply>> = Mutex::new(Vec::new());
@@ -61,6 +76,16 @@ pub fn worker(args: &[String]) -> Option<()> {
 fn worker_action(args: &[String]) -> Option<()> {
     if args.len() == 1 && args[0] == "list" {
         println!("{}", serde_json::to_string(&snapshot()?).ok()?);
+        return Some(());
+    }
+    if let [direction] = args {
+        if !matches!(direction.as_str(), "next" | "previous") { return None; }
+        let desks = winvd::get_desktops().ok()?;
+        let current = winvd::get_current_desktop().ok()?.get_id().ok()?;
+        let index = desks.iter().position(|d| d.get_id().ok() == Some(current))?;
+        if let Some(i) = neighbor(index, desks.len(), direction == "next") {
+            winvd::switch_desktop(desks[i]).ok()?;
+        }
         return Some(());
     }
     let id = windows_vd::core::GUID::from_u128(args.get(1)?.parse().ok()?);
@@ -258,6 +283,15 @@ mod tests {
             assert!(!active());
             DestroyWindow(sw);
         }
+    }
+
+    #[test]
+    fn desktop_gestures_stop_at_each_end() {
+        assert_eq!(super::neighbor(0, 3, true), Some(1));
+        assert_eq!(super::neighbor(1, 3, false), Some(0));
+        assert_eq!(super::neighbor(0, 3, false), None);
+        assert_eq!(super::neighbor(2, 3, true), None);
+        assert_eq!(super::neighbor(0, 0, true), None);
     }
 
     #[test]

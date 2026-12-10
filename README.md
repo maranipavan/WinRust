@@ -112,7 +112,7 @@ Every change is reversible: uninstall puts back the values that were there befor
 
 ### Virtual desktops in Task View
 
-Win+Tab opens Task View. With the Windows shell active, the taskbar button opens Windows Task View. The WinRust window grid also lists desktops when the Windows virtual-desktop service is available on Windows 11 builds 26100.2605+ (26100 family) and 26200. Click a desktop tab to switch, or drag a window card onto a desktop tab to move it there. When the service is unavailable, the grid shows the windows you can switch to on the current desktop.
+Win+Tab opens Task View. With the Windows shell active, the taskbar button opens Windows Task View. The WinRust window grid also lists desktops when the Windows virtual-desktop service is available on Windows 11 builds 26100.2605+ (26100 family) and 26200. Click a desktop tab to switch, or drag a window card onto a desktop tab to move it there. In replacement mode, Win+Ctrl+Left or Right switches to the adjacent desktop. You can assign that chord to a precision-touchpad gesture in Windows touchpad settings. When the service is unavailable, the grid shows the windows you can switch to on the current desktop.
 
 ### Window switcher shortcut
 

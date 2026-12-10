@@ -1,6 +1,7 @@
 //! topbar: run (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+static DESKTOP_ARROWS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static TASK_VIEW_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_DOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // LWin 1, RWin 2, from every event the hook sees
@@ -54,6 +55,22 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 {
                 if down0 {
                     PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 1, 0);
+                }
+                return 1;
+            }
+        }
+        // Windows can emit this chord for a precision-touchpad gesture. Handle real and
+        // injected input while Explorer is absent; the desktop worker never synthesizes keys.
+        if matches!(k.vkCode as u16, VK_LEFT | VK_RIGHT) {
+            let next = k.vkCode == u32::from(VK_RIGHT);
+            let bit = if next { 2 } else { 1 };
+            if !down0 {
+                if DESKTOP_ARROWS.fetch_and(!bit, Relaxed) & bit != 0 { return 1; }
+            } else if !EXPLORER_UP.load(Relaxed) && (GetAsyncKeyState(VK_LWIN as i32) < 0 || GetAsyncKeyState(VK_RWIN as i32) < 0)
+                && GetAsyncKeyState(VK_CONTROL as i32) < 0 && GetAsyncKeyState(VK_MENU as i32) >= 0 && GetAsyncKeyState(VK_SHIFT as i32) >= 0 {
+                if DESKTOP_ARROWS.fetch_or(bit, Relaxed) & bit == 0 {
+                    WIN_ALONE.store(false, Relaxed);
+                    PostMessageW(BAR.load(Relaxed) as HWND, desks::STEP, next as usize, 0);
                 }
                 return 1;
             }
