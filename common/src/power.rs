@@ -18,6 +18,7 @@ pub enum Action {
     ShutDown,
     Restart,
     Sleep,
+    Hibernate,
     SignOut,
 }
 
@@ -28,6 +29,7 @@ impl Action {
             Action::ShutDown => Some(&["/s", "/t", "0"]),
             Action::Restart => Some(&["/r", "/t", "0"]),
             Action::SignOut => Some(&["/l"]),
+            Action::Hibernate => Some(&["/h"]),
             Action::Sleep => None,
         }
     }
@@ -81,6 +83,7 @@ mod tests {
         assert_eq!(Action::ShutDown.shutdown_args(), Some(&["/s", "/t", "0"][..]));
         assert_eq!(Action::Restart.shutdown_args(), Some(&["/r", "/t", "0"][..]));
         assert_eq!(Action::SignOut.shutdown_args(), Some(&["/l"][..]));
+        assert_eq!(Action::Hibernate.shutdown_args(), Some(&["/h"][..]));
         assert_eq!(Action::Sleep.shutdown_args(), None);
     }
 }

@@ -14,7 +14,7 @@ static OPEN: AtomicBool = AtomicBool::new(false); // one box at a time
 static BOX: AtomicIsize = AtomicIsize::new(0); // its window while it is on screen
 
 /// Top to bottom. The first one has the focus, like in Explorer's box: Alt+F4, Enter shuts down.
-const ACTIONS: [Action; 4] = [Action::ShutDown, Action::Restart, Action::Sleep, Action::SignOut];
+const ACTIONS: [Action; 5] = [Action::ShutDown, Action::Restart, Action::Sleep, Action::SignOut, Action::Hibernate];
 const FIRST_ID: i32 = 101; // clear of the dialog's own ids (IDOK, IDCANCEL...)
 
 fn action_of(id: i32) -> Option<Action> {
@@ -27,6 +27,7 @@ fn label(a: Action) -> &'static str {
         Action::ShutDown => t!("&Завершение работы", "&Shut down", ja: "シャットダウン(&U)", pt: "&Desligar", zh: "关机(&U)", fr: "&Arrêter"),
         Action::Restart => t!("&Перезагрузка", "&Restart", ja: "再起動(&R)", pt: "&Reiniciar", zh: "重启(&R)", fr: "&Redémarrer"),
         Action::Sleep => t!("&Сон", "S&leep", ja: "スリープ(&S)", pt: "&Suspender", zh: "睡眠(&S)", fr: "Mi&se en veille"),
+        Action::Hibernate => t!("&Гибернация", "&Hibernate", ja: "休止状態(&H)", pt: "&Hibernar", zh: "休眠(&H)", fr: "Veille &prolongée"),
         Action::SignOut => t!("&Выйти из системы", "Sign &out", ja: "サインアウト(&O)", pt: "S&air", zh: "注销(&O)", fr: "Se dé&connecter"),
     }
 }
@@ -99,7 +100,8 @@ unsafe fn show() -> Result<Option<Action>, String> {
     let lib = LoadLibraryW(w("comctl32.dll").as_ptr());
     let Some(f) = GetProcAddress(lib, c"TaskDialogIndirect".as_ptr().cast()) else { return Err("TaskDialogIndirect is missing".into()) };
     let dialog: TaskDialogIndirect = std::mem::transmute(f);
-    let texts: Vec<Vec<u16>> = ACTIONS.iter().map(|&a| w(label(a))).collect();
+    let actions = if winrust_common::power::can_hibernate() { &ACTIONS[..] } else { &ACTIONS[..4] };
+    let texts: Vec<Vec<u16>> = actions.iter().map(|&a| w(label(a))).collect();
     let buttons: Vec<Button> = texts.iter().zip(FIRST_ID..).map(|(s, id)| Button { id, text: s.as_ptr() }).collect();
     let title = w(t!("Завершение работы Windows", "Shut Down Windows", ja: "Windows のシャットダウン", pt: "Desligar o Windows", zh: "关闭 Windows", fr: "Arrêter Windows"));
     let heading = w(t!("Что должен сделать компьютер?", "What do you want the computer to do?", ja: "コンピューターの操作を選んでください", pt: "O que você deseja que o computador faça?", zh: "希望计算机做什么？", fr: "Que voulez-vous faire avec l’ordinateur ?"));
