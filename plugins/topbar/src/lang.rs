@@ -98,7 +98,13 @@ pub(crate) fn layout_short(klid: &str, lang_short: &str) -> String {
     let stem = stem.strip_suffix(".dll").or_else(|| stem.strip_suffix(".DLL")).unwrap_or(stem);
     let body = stem.strip_prefix("KBD").or_else(|| stem.strip_prefix("kbd")).unwrap_or(stem);
     let tag: String = body.chars().take(3).collect::<String>().to_uppercase();
-    if tag.len() >= 2 { tag } else { lang_short.to_string() }
+    if tag.len() >= 2 { return tag; }
+    // The layout ID can be present without the optional keyboard DLL entry.
+    match klid {
+        "00020418" => "ROP".into(),
+        "00010418" => "ROS".into(),
+        _ => lang_short.to_string(),
+    }
 }
 
 fn lang_short_of(lang: u32) -> String {
