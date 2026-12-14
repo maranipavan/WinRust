@@ -1435,6 +1435,11 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
+    let app = lnk_aumid(lnk);
+    if app.contains('!') {
+        let icon = item_icon(&format!(r"shell:AppsFolder\{app}"), icon_px());
+        if !icon.is_null() { return icon; }
+    }
     let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), icon_px());
     if !ic.is_null() {
         return ic;
@@ -1454,7 +1459,7 @@ unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
 /// a 32 px icon stretched by DrawIconEx comes out jagged.
 fn icon_px() -> i32 {
-    icon_sc(24).min(bar_h() - sc(4))
+    icon_sc([18, 24, 32, 40][i18n::style::bar_size() as usize]).min(bar_h() - sc(4))
 }
 
 /// Icon of a file, shortcut (its target's icon, no arrow) or shell item ("shell:AppsFolder\<app id>") rendered by the
@@ -1504,20 +1509,18 @@ unsafe fn reload_icons() {
 /// Icon of a running window for its bar button: its exe's icon at the exact size (cached), else what the window reports.
 /// Apps run by a generic host (Store apps in ApplicationFrameHost, Java games in javaw, scripts in python...) would all
 /// get the host's icon: those keep the window's own icon.
-unsafe fn win_icon(w: HWND) -> HICON {
+unsafe fn win_icon(w: HWND, id: &str) -> HICON {
     let exe = exe_of(w);
     let own = |w| {
         let i = icon_of(w);
         if i.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { i } // never a blank button (#91)
     };
-    if exe.is_empty() || is_host(&exe) {
-        // a Store app lives in ApplicationFrameHost: the shell draws the icon of the app id of the frame's CoreWindow
-        if exe.ends_with("applicationframehost.exe") {
-            let ic = store_icon(w);
-            if !ic.is_null() {
-                return ic;
-            }
-        }
+    if id.contains('!') {
+        let path = format!(r"shell:AppsFolder\{id}");
+        let icon = EXE_ICONS.with_borrow_mut(|m| *m.entry(path.clone()).or_insert_with(|| item_icon(&path, icon_px())));
+        if !icon.is_null() { return icon; }
+    }
+    if exe.is_empty() || is_host(&exe) || browser_app_id(id).is_some() {
         return own(w);
     }
     let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(exe.clone()).or_insert_with(|| item_icon(&exe, icon_px())));
@@ -1529,28 +1532,62 @@ fn is_host(exe: &str) -> bool {
     HOSTS.iter().any(|h| exe.rsplit('\\').next() == Some(*h))
 }
 
-/// Icon of the Store app behind an ApplicationFrameHost window (cached by app id), null if it cannot be found.
-unsafe fn store_icon(frame: HWND) -> HICON {
+/// A frame can contain an app's CoreWindow below an intermediate child.
+unsafe fn packaged_id(window: HWND) -> String {
     use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-    let core = FindWindowExW(frame, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
-    if core.is_null() {
-        return null_mut();
-    }
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(core, &mut pid);
-    let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if p.is_null() {
-        return null_mut();
-    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(window, &mut pid);
+    let p = OpenProcess(0x1000, 0, pid);
+    if p.is_null() { return String::new(); }
     let mut buf = [0u16; 256];
     let mut len = buf.len() as u32;
     let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
     CloseHandle(p);
-    if !ok {
-        return null_mut();
+    if ok { wstr_of(&buf).to_lowercase() } else { String::new() }
+}
+
+unsafe extern "system" fn frame_child(h: HWND, data: LPARAM) -> i32 {
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32);
+    if String::from_utf16_lossy(&cls[..n as usize]) == "Windows.UI.Core.CoreWindow" {
+        let id = packaged_id(h);
+        if !id.is_empty() {
+            *(data as *mut String) = id;
+            return 0;
+        }
     }
-    let id = format!(r"shell:AppsFolder\{}", wstr_of(&buf));
-    EXE_ICONS.with_borrow_mut(|m| *m.entry(id.clone()).or_insert_with(|| item_icon(&id, icon_px())))
+    1
+}
+
+unsafe fn window_identity(w: HWND) -> String {
+    let exe = exe_of(w);
+    if exe.ends_with("applicationframehost.exe") {
+        let mut id = String::new();
+        EnumChildWindows(w, Some(frame_child), (&mut id as *mut String) as LPARAM);
+        if !id.is_empty() { return id; }
+    } else if msix_family(&exe).is_some() {
+        let id = packaged_id(w);
+        if !id.is_empty() { return id; }
+    }
+    win_aumid(w)
+}
+
+fn group_key(exe: &str, id: &str) -> Option<String> {
+    if id.contains('!') { return Some(format!("store:{id}")); }
+    (!exe.is_empty() && !is_host(exe)).then(|| format!("{exe}|{id}"))
+}
+
+// Chromium's installed web apps have 32-letter extension IDs, also present in
+// the shortcut arguments when the shortcut points at brave_proxy.exe.
+fn browser_app_id(id: &str) -> Option<&str> {
+    id.split(|c: char| !matches!(c, 'a'..='p')).find(|part| part.len() == 32)
+}
+
+fn web_pin(target: &str, args: &str, exe: &str, id: &str) -> bool {
+    let Some(app) = browser_app_id(id) else { return false };
+    let Some(browser) = exe.strip_suffix(".exe") else { return false };
+    (target == exe || target.strip_suffix("_proxy.exe") == Some(browser))
+        && args.split_whitespace().any(|a| a.trim_matches('"').strip_prefix("--app-id=").is_some_and(|n| n.trim_matches('"') == app))
 }
 
 /// "c:\program files\windowsapps\claude_5.1.0.0_x64__pzs8\app\claude.exe" -> ("claude_pzs8", "app\claude.exe"):
@@ -1826,12 +1863,20 @@ pub(crate) fn refresh_buttons() {
         // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin or window without one
         // takes any window of its exe
         let pin = PINS.with_borrow(|p| {
-            let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].target.is_empty() && p[i].target == exe).collect();
             let id = unsafe { win_meta(w).0 };
-            if mine.is_empty() {
-                return (0..p.len()).find(|&i| pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, &exe, &id));
+            // A web app shortcut may launch through a proxy even when the browser itself is pinned.
+            if !id.is_empty() && let Some(i) = p.iter().position(|pin| pin.aumid == id) {
+                return Some(i);
             }
-            mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
+            if browser_app_id(&id).is_some() {
+                return p.iter().position(|pin| web_pin(&pin.target, &pin.args, &exe, &id));
+            }
+            let mine = |pin: &Pin| !exe.is_empty() && pin.target == exe;
+            if p.iter().any(mine) {
+                return p.iter().position(|pin| mine(pin) && !pin.args.contains("--app-id=")
+                    && (id.is_empty() || pin.aumid.is_empty()));
+            }
+            p.iter().position(|pin| pin_of_other_exe(&pin.target, &pin.args, &pin.aumid, &exe, &id))
         });
         match pin {
             Some(i) if !split || btns[1 + i].wins.is_empty() => {
@@ -1868,8 +1913,8 @@ pub(crate) fn refresh_buttons() {
                 // windows of one app share a button (a click then offers the list); generic hosts (Store apps, java...) stay apart (#90)
                 // the window's own AppUserModelID is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
                 let exe = unsafe { exe_of(w) };
-                let key = format!("{exe}|{}", unsafe { win_meta(w).0 });
-                let same = (!exe.is_empty() && !is_host(&exe)).then(|| keys.iter().position(|k| *k == key)).flatten();
+                let key = group_key(&exe, &unsafe { win_meta(w).0 }).unwrap_or_default();
+                let same = (!key.is_empty()).then(|| keys.iter().position(|k| *k == key)).flatten();
                 match same {
                     Some(i) => btns[i].wins.push(w),
                     None => {
@@ -1951,7 +1996,8 @@ unsafe fn win_meta(w: HWND) -> (String, HICON) {
     if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < META_TTL).map(|e| (e.2.clone(), e.3))) {
         return v;
     }
-    let v = (win_aumid(w), win_icon(w));
+    let id = window_identity(w);
+    let v = (id.clone(), win_icon(w, &id));
     META.with_borrow_mut(|m| {
         if m.len() > 512 {
             m.clear(); // closed windows never leave on their own
@@ -4645,6 +4691,21 @@ fn main() {
 #[cfg(test)]
 mod pin_match_tests {
     use super::pin_of_other_exe;
+
+    #[test]
+    fn host_identity_and_browser_pins() {
+        use super::*;
+        let host = r"c:\windows\system32\applicationframehost.exe";
+        assert_eq!(group_key(host, ""), None);
+        assert_eq!(group_key(host, "notes!app"), group_key("notes.exe", "notes!app"));
+        assert_ne!(group_key(host, "notes!app"), group_key(host, "mail!app"));
+        let app = "abcdefghijklmnopabcdefghijklmnop";
+        let args = format!("--profile-directory=Default --app-id={app}");
+        let id = format!("brave._crx_{app}");
+        assert!(web_pin("brave_proxy.exe", &args, "brave.exe", &id));
+        assert!(!web_pin("brave.exe", "", "brave.exe", &id));
+        assert!(!web_pin("brave_proxy.exe", &args, "chrome.exe", &id));
+    }
 
     #[test]
     fn windows_find_their_pin_across_exes() {
