@@ -270,6 +270,24 @@ For wallpaper engines and desktop organisers that need Windows Explorer's deskto
 the overlay supports an opt-in [native desktop mode](docs/native-desktop.md).
 It keeps the WinRust taskbar and tools while Windows owns desktop icons and menus.
 
+For **Wallpaper Engine**, enable native desktop mode and sign out and back in
+before checking the wallpaper on each monitor. For **MyDockFinder**, choose
+which bar you want to run. The trial starts its own bar and leaves third-party
+docks running, so both can appear. Native desktop mode also keeps the WinRust
+bar. To keep a third-party dock as the only replacement bar, skip topbar and
+select **rust-explorer-app** under Custom → Extras for the standalone file
+manager. To try topbar alone, exit the other dock first.
+
+### Taskbar and search options
+
+- In the taskbar settings under **Widgets**, enable **Network speed** for
+  download and upload rates. The first sample establishes a baseline.
+- In WinRust Settings under **Personalization**, turn off **Alt+Space file
+  search** to free the shortcut for another app. The launcher can still open
+  via Win+S on the WinRust bar.
+- With the WinRust desktop active, press Alt+F4 on the desktop to see the
+  shutdown choices. Hibernate appears when Windows reports it is available.
+
 ### Adding a plugin
 1. A crate in `plugins/<name>`, added to `members` in the root `Cargo.toml`.
 2. A line in `payload.txt`.
