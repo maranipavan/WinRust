@@ -2297,6 +2297,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_TIMER => {
+            if k == Kind::Quick && wp == 1 { crate::quick::refresh_media(); }
             if k == Kind::Cal {
                 crate::notif::refresh();
             }
