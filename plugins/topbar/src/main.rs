@@ -2101,6 +2101,7 @@ pub(crate) fn close_bar() {
         with("rs-shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
         if find_other("Shell_TrayWnd").is_null() {
             with("rust-explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
+            settings::release_runtime();
             settings::mark_autostart_done();
             if !(proc::elevated() && launch::program(r"C:\Windows\explorer.exe")) {
                 let _ = proc::start_shell_explorer();

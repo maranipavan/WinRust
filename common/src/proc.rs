@@ -137,19 +137,30 @@ pub fn kill(pid: u32) {
 /// An explorer.exe started with no path: the one that runs as the shell. Folder windows (started with a path) and the COM host
 /// (`/factory ... -Embedding`) are other explorer.exe processes and must stay.
 fn is_shell_cmdline(c: &str) -> bool {
-    let mut s = c.trim_end().to_ascii_lowercase();
-    if let Some(r) = s.strip_suffix("/nouaccheck") {
-        if !r.ends_with(char::is_whitespace) {
-            return false;
-        }
-        s = r.trim_end().to_string();
+    let c = c.trim();
+    let (exe, args) = if let Some(rest) = c.strip_prefix('"') {
+        let Some((exe, args)) = rest.split_once('"') else { return false };
+        if !args.is_empty() && !args.starts_with(char::is_whitespace) { return false; }
+        (exe, args)
+    } else {
+        c.split_once(char::is_whitespace).unwrap_or((c, ""))
+    };
+    exe.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
+        && args.split_whitespace().all(|s| s.eq_ignore_ascii_case("/nouaccheck") || s.eq_ignore_ascii_case("/loadsavedwindows"))
+}
+
+pub fn same_session(pid: u32) -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let (mut here, mut other) = (0, 0);
+    unsafe {
+        ProcessIdToSessionId(std::process::id(), &mut here) != 0
+            && ProcessIdToSessionId(pid, &mut other) != 0 && here == other
     }
-    s.strip_suffix('"').unwrap_or(&s).ends_with("explorer.exe")
 }
 
 /// Pids of the explorer.exe processes that are a shell.
 pub fn shell_explorers() -> Vec<u32> {
-    pids("explorer.exe").into_iter().filter(|&p| cmdline(p).is_some_and(|c| is_shell_cmdline(&c))).collect()
+    pids("explorer.exe").into_iter().filter(|&p| same_session(p) && cmdline(p).is_some_and(|c| is_shell_cmdline(&c))).collect()
 }
 
 pub fn kill_shell_explorers() {
@@ -193,6 +204,11 @@ mod tests {
 
     #[test]
     fn only_a_bare_explorer_is_the_shell() {
+        assert!(is_shell_cmdline(r#""C:\Windows\explorer.exe" /LOADSAVEDWINDOWS"#));
+        assert!(is_shell_cmdline("explorer.exe /NoUACCheck /LoadSavedWindows"));
+        assert!(!is_shell_cmdline("explorer.exe /LoadSavedWindows C:\\Users"));
+        assert!(!is_shell_cmdline("explorer.exe /select,explorer.exe"));
+        assert!(!is_shell_cmdline("otherexplorer.exe"));
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe"));
         assert!(is_shell_cmdline(r#""C:\Windows\explorer.exe""#));
         assert!(is_shell_cmdline(r#""C:\Windows\EXPLORER.EXE" /NoUACCheck "#));

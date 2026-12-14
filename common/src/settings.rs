@@ -169,6 +169,54 @@ pub fn mark_autostart_done() {
     }
 }
 
+// Track the exact instance started by rs-shell. A PID alone can be reused after sign-out.
+fn runtime_key(pid: u32) -> String {
+    crate::reg::user_path(&format!(r"HKCU\Software\rs-shell\Runtime\{pid}"))
+}
+
+fn runtime_birth(h: windows_sys::Win32::Foundation::HANDLE) -> Option<(u32, u32)> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+    let [mut born, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    (unsafe { GetProcessTimes(h, &mut born, &mut exit, &mut kernel, &mut user) } != 0)
+        .then_some((born.dwHighDateTime, born.dwLowDateTime))
+}
+
+pub fn remember_runtime(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    if let Some((high, low)) = runtime_birth(child.as_raw_handle()) {
+        let key = runtime_key(child.id());
+        crate::reg::set_dword(&key, "High", high);
+        crate::reg::set_dword(&key, "Low", low);
+    }
+}
+
+/// Release only our system runtime when it still holds this desktop's shell window.
+pub fn release_runtime() {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
+    let Some(pid) = shell_pid() else { return };
+    let key = runtime_key(pid);
+    let (Some(high), Some(low)) = (crate::reg::get_dword(&key, "High"), crate::reg::get_dword(&key, "Low")) else { return };
+    let Some(root) = std::env::var_os("SystemRoot") else { return };
+    let expected = std::path::PathBuf::from(root).join(r"System32\ShellAppRuntime.exe");
+    if !proc::same_session(pid) { return; }
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() { return; }
+        let (mut buf, mut n) = ([0u16; 520], 520);
+        if runtime_birth(h) == Some((high, low))
+            && QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0
+            && String::from_utf16_lossy(&buf[..n as usize]).eq_ignore_ascii_case(&expected.to_string_lossy())
+            && shell_pid() == Some(pid) && TerminateProcess(h, 0) != 0
+        {
+            WaitForSingleObject(h, 3000);
+            crate::reg::delete_value(&key, "High");
+            crate::reg::delete_value(&key, "Low");
+        }
+        CloseHandle(h);
+    }
+}
+
+
 /// After WinRust's shell parts are gone: makes sure Explorer is the shell with its taskbar. An explorer.exe started while
 /// our desktop (a Progman window) was up stays a plain folder host, and the user was left with no taskbar (#324).
 pub fn ensure_explorer_shell() {
@@ -177,6 +225,7 @@ pub fn ensure_explorer_shell() {
     if up() {
         return;
     }
+    release_runtime();
     proc::kill_shell_explorers();
     mark_autostart_done();
     let _ = proc::start_shell_explorer();
@@ -212,7 +261,7 @@ pub fn wait_for_explorer(max: Duration) -> bool {
 }
 
 fn has_desktop(p: u32) -> bool {
-    proc::cmdline(p).is_some_and(|c| c.contains("--desktop"))
+    proc::same_session(p) && proc::cmdline(p).is_some_and(|c| c.contains("--desktop"))
 }
 
 const LENT: &str = "Local\\WinRust-ExplorerLent";
@@ -235,27 +284,35 @@ fn run(uri: &str) {
     if !uri.get(.."ms-settings:".len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case("ms-settings:")) || uri.contains('\0') {
         return;
     }
-    kill_stale();
-    let mut started = false;
+    let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
     let mut lent = std::ptr::null_mut();
-    if !explorer_shell() {
-        lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
-        // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
-        proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
-        // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
-        // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
-        proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
+    let started = !explorer_shell();
+    if started {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+        let marker = w(LENT);
+        lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, marker.as_ptr()) };
+        if lent.is_null() { return; }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(lent) };
+            raise();
+            return;
+        }
+        let desktops: Vec<_> = proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).collect();
+        if !desktops.is_empty() && !rx.is_file() {
+            unsafe { CloseHandle(lent) };
+            return;
+        }
+        release_runtime();
+        desktops.into_iter().for_each(proc::kill);
         mark_autostart_done();
-        let _ = proc::start_shell_explorer();
-        wait(200, explorer_shell);
-        // the shell window appears before the immersive shell services behind it are up
-        wait(150, explorer_tray);
-        sleep(Duration::from_secs(1));
-        started = true;
+        if proc::start_shell_explorer().is_ok() {
+            wait(100, || explorer_shell() && explorer_tray());
+        }
     }
+    kill_stale();
     // Dispatch the URI to the registered Settings protocol handler. Passing it on
     // explorer.exe's command line can instead open an ordinary folder window (#443).
-    for _ in 0..if explorer_shell() { 2 } else { 0 } {
+    for _ in 0..if explorer_shell() && explorer_tray() { 2 } else { 0 } {
         if !crate::launch::shell_execute(uri) { continue; }
         wait(80, || !proc::pids(SETTINGS).is_empty());
         // a cold start takes several seconds to make its window: raise it once it is there, not at a fixed moment
@@ -264,7 +321,7 @@ fn run(uri: &str) {
         raise();
         sleep(Duration::from_secs(3));
         raise();
-        if !any_hung() {
+        if !any_hung() && proc::pids(SETTINGS).into_iter().any(showing) {
             break;
         }
         kill_hung();
@@ -289,10 +346,16 @@ fn run(uri: &str) {
             bad = if !enrolling && (any_hung() || (shown && !on_screen)) { bad + 1 } else { 0 };
         }
         kill_stale();
-        proc::kill_shell_explorers();
-        let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
-        if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
-            let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        // Never tear down the native shell after a concurrent uninstall.
+        if rx.is_file() && crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") != Some(0) {
+            proc::kill_shell_explorers();
+            wait(20, || !explorer_shell());
+            let desktop_up = || proc::pids("rust-explorer.exe").into_iter().any(has_desktop);
+            if !desktop_up() {
+                let _ = Command::new(&rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                wait(30, desktop_up);
+                if !desktop_up() { ensure_explorer_shell(); }
+            }
         }
     }
     if !lent.is_null() {

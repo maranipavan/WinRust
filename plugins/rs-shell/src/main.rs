@@ -281,7 +281,7 @@ impl DesktopPolicy {
 /// host (`/factory ... -Embedding`) are other explorer.exe processes and keep running.
 fn kill_shell_explorer() {
     winrust_common::proc::kill_shell_explorers();
-    log("explorer shell stopped");
+    log("requested Explorer shell shutdown");
 }
 
 /// How long after the overlay starts Explorer may be ended even without the markers below: newer Windows builds (26300)
@@ -352,12 +352,17 @@ fn start_app_runtime() {
     if unsafe { !GetShellWindow().is_null() } { return; }
     let Some(root) = std::env::var_os("SystemRoot") else { return };
     let runtime = PathBuf::from(root).join(r"System32\ShellAppRuntime.exe");
-    if !runtime.exists() || winrust_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) { return; }
-    log(&format!("ShellAppRuntime spawn -> {:?}", quiet(runtime).spawn().map(|p| p.id())));
+    if !runtime.exists() || winrust_common::proc::list().iter().any(|(pid, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe") && winrust_common::proc::same_session(*pid)) { return; }
+    let result = quiet(runtime).spawn().map(|p| {
+        winrust_common::settings::remember_runtime(&p);
+        p.id()
+    });
+    log(&format!("ShellAppRuntime spawn -> {result:?}"));
 }
 
 /// Gives the user Explorer back (with a normal, not elevated, token: the shell must never run elevated).
 fn start_shell_explorer() {
+    winrust_common::settings::release_runtime();
     let r = winrust_common::proc::start_shell_explorer();
     log(&format!("explorer shell started -> {:?}", r.map(|_| ())));
 }
@@ -423,7 +428,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
             native_retry = Instant::now();
             if winrust_common::proc::shell_explorers().is_empty() { start_native_explorer(); }
         }
-        if replace && !killed {
+        if replace && !killed && !winrust_common::settings::explorer_lent() {
             // both our surfaces must be on screen before the system's one goes away
             stable = if bar_up() && up() { stable + 1 } else { 0 };
             let missing = missing_autostart(&expected, &winrust_common::proc::list());
@@ -435,7 +440,9 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
             }
         }
         // once Explorer's shell window is really gone (TerminateProcess is asynchronous), also when an earlier rs-shell ended it
-        if replace && !runtime && unsafe { GetShellWindow().is_null() } {
+        if winrust_common::settings::explorer_lent() {
+            runtime = false;
+        } else if replace && !runtime && unsafe { GetShellWindow().is_null() } {
             start_app_runtime();
             runtime = true;
         }
