@@ -2,7 +2,8 @@
 // Virtual list (LVS_OWNERDATA, only visible rows are asked for text/icon), system icons, tabs,
 // IFileOperation (recycle bin / undo / elevation prompts), real shell context menu with submenus, OLE drag and drop.
 // Keys: Enter open, Backspace up, F2 rename, Del recycle, Ctrl+C/X/V copy/cut/paste, Ctrl+N new folder,
-// Ctrl+T/W/Tab tabs, Ctrl+M thumbnails, Ctrl+L/F4 address bar, Ctrl+F or "? terms" in the bar = instant search through the rs service, right click / Menu key = shell context menu.
+// Ctrl+T new tab, Ctrl+W close tab/window, Ctrl+Tab switch tabs, Ctrl+M thumbnails, Ctrl+L/F4 address bar,
+// Ctrl+F or "? terms" in the bar = instant search through the rs service, right click / Menu key = shell context menu.
 // Look: topbar's palette, painted tabs / toolbar / address pill and status line (src/ui.rs), dark title bar and list.
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
@@ -20,7 +21,7 @@
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT}, Shell::*, WindowsAndMessaging::*}};
 
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
@@ -277,7 +278,8 @@ fn single_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_d
 fn mixed_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("rust-explorer").join("folders-mixed") }
 fn group_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\group-by-date") }
 static THUMBS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // thumbnail view: no headings
-fn group_on() -> bool { !desk() && !THUMBS.load(Relaxed) && group_marker().exists() }
+// tests list folders as they are: the "Group by date" of whoever runs them would add headings and reorder the rows
+fn group_on() -> bool { !cfg!(test) && !desk() && !THUMBS.load(Relaxed) && group_marker().exists() }
 
 /// Takes "now" and the time zone offset once, so bucket() is plain arithmetic while a folder is sorted and painted.
 fn bucket_refresh() {
@@ -344,7 +346,7 @@ fn date_text(ft: u64) -> String {
     }
 }
 
-/// Our own tools installed by the launcher (photoview, wiztree): the exe in Program Files, None when not installed.
+/// Our own tools installed by the launcher (photoview): the exe in Program Files, None when not installed.
 fn tool(name: &str) -> Option<PathBuf> {
     let p = PathBuf::from(env::var_os("ProgramFiles")?).join(name).join(format!("{name}.exe"));
     p.is_file().then_some(p)
@@ -390,21 +392,20 @@ fn rename_new(name: Option<String>) {
 }
 
 /// Pastes what is on the system clipboard (files copied or cut here or in any other file manager).
-/// Collision-free copies use the background copier. The shell handles moves and conflict prompts.
+/// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
+/// same drive (a rename), shell items, and folders that need elevation go through the shell.
 fn paste(h: HWND, dir: &PathBuf) {
     if zipx::split_zip(dir).is_some() { return; } // an archive is read-only here
     // shortcut: "cut" on a phone pastes as a copy, the originals stay
     let Some((paths, cut)) = sh::clip_get() else { let _ = sh::paste_items(h, dir); return };
-    let fast = !cut && jobs::can_fast_copy(&paths, dir) && jobs::writable(dir);
+    // a name already in `dir` goes to the shell, which asks what to do with it; our copier would only rename (#433)
+    let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && !jobs::clashes(&paths, dir) && jobs::writable(dir);
     if fast && !jobs::busy() {
-        jobs::copy(h as isize, paths, dir.clone());
+        jobs::copy(h as isize, paths, dir.clone(), cut);
     } else {
-        if let Err(e) = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir) {
-            warn(h, &e.to_string());
-        } else if cut && paths.iter().all(|p| fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)) {
-            sh::clip_clear();
-        }
+        let _ = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, &paths, dir);
     }
+    if cut { sh::clip_clear(); }
 }
 
 const MENU_ZIP: u32 = 0x9001;
@@ -709,22 +710,6 @@ fn set_icons_hidden(hide: bool) {
     unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }) };
 }
 
-const OPEN_WINDOWS_SETTINGS: &str = "--open-windows-settings";
-
-const DISPLAY_SETTINGS: &str = "ms-settings:display";
-
-const PERSONALIZATION_SETTINGS: &str = "ms-settings:personalization";
-
-fn open_desktop_settings(uri: &str) {
-    if winrust_common::settings::try_open_winrust(uri) {
-        return;
-    }
-    // Opening Windows Settings may stop this desktop process. The helper stays alive to finish the shell handoff.
-    if let Ok(exe) = env::current_exe() {
-        let _ = std::process::Command::new(exe).args([OPEN_WINDOWS_SETTINGS, uri]).spawn();
-    }
-}
-
 /// Right click on empty space: the folder's own menu.
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn bg_menu(h: HWND) {
@@ -733,9 +718,8 @@ unsafe fn bg_menu(h: HWND) {
     menu::item(new_items, 1, "\u{E8F4}", t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), false);
     menu::item(new_items, 2, "\u{E8A5}", t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件"), false);
     menu::submenu(m, "", t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"), new_items);
-    if sh::can_paste_files() {
-        menu::item(m, 3, "\u{E77F}", t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴"), false);
-    }
+    let paste_lbl = t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴");
+    if sh::can_paste() { menu::item(m, 3, "\u{E77F}", paste_lbl, false); } else { menu::item_off(m, 3, "\u{E77F}", paste_lbl); }
     if console_dir(&cur_dir()) {
         let tools = CreatePopupMenu();
         menu::item(tools, 17, "\u{E756}", t!("Открыть командную строку здесь", "Open cmd here", ja: "ここでコマンド プロンプトを開く", pt: "Abrir cmd aqui", zh: "在此处打开命令提示符"), false);
@@ -796,7 +780,8 @@ unsafe fn bg_menu(h: HWND) {
     }
     menu::sep(m);
     menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
-    let disk = tool(winrust_common::DISK_TOOL_DIR);
+    // in its own folder: Program Files\wiztree\wiztree.exe may be the real WizTree (#410)
+    let disk = env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"winrust-disk\wiztree.exe")).filter(|p| p.is_file());
     if disk.is_some() { menu::item(m, 6, "\u{EDA2}", t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）"), false); }
     menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
     let id = menu::track(h, m);
@@ -807,8 +792,8 @@ unsafe fn bg_menu(h: HWND) {
         16 => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // the reload below lists them
         17 => open_cmd(&dir),
         33 | 34 => return open_admin(h, &dir, id == 34),
-        35 => return open_desktop_settings(DISPLAY_SETTINGS),
-        36 => return open_desktop_settings(PERSONALIZATION_SETTINGS),
+        35 => return winrust_common::settings::open("ms-settings:display"),
+        36 => return winrust_common::settings::open("ms-settings:personalization"),
         20..=23 => SORT_COL.store(id as usize - 20, Relaxed), // the reload below sorts again
         30 | 31 => SORT_ASC.store(id == 30, Relaxed),
         13 => flip_marker(&group_marker()),
@@ -1059,6 +1044,25 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     Some(rows)
 }
 
+/// Opens `\\server\share`, asking for a login when needed. Blocks while the server answers.
+fn net_connect(h: HWND, unc: &std::path::Path) -> bool {
+    use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
+    let mut name = w(&unc.to_string_lossy());
+    let mut rn: NETRESOURCEW = unsafe { std::mem::zeroed() };
+    rn.dwType = RESOURCETYPE_DISK;
+    rn.lpRemoteName = name.as_mut_ptr();
+    unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY) == 0 }
+}
+
+/// The system "Map network drive" dialog; the left pane lists the new drive afterwards.
+fn map_drive_dialog(h: HWND) {
+    use windows_sys::Win32::NetworkManagement::WNet::{CONNECTDLGSTRUCTW, WNetConnectionDialog1W};
+    let mut d: CONNECTDLGSTRUCTW = unsafe { std::mem::zeroed() };
+    d.cbStructure = std::mem::size_of::<CONNECTDLGSTRUCTW>() as u32;
+    d.hwndOwner = h as _;
+    if unsafe { WNetConnectionDialog1W(&mut d) } == 0 { ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); }
+}
+
 /// Loads `dir` into the virtual list and the active tab. Unreadable dir (access denied, gone) leaves the view unchanged.
 /// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
 fn load(h: HWND, dir: PathBuf) {
@@ -1249,7 +1253,14 @@ fn tab_select(h: HWND, i: usize) {
     load(h, dir);
 }
 
-fn tab_close(h: HWND) { let a = ST.with_borrow(|st| st.active); tab_close_at(h, a); }
+fn tab_close(h: HWND) {
+    let (count, active) = ST.with_borrow(|st| (st.tabs.len(), st.active));
+    if count == 1 {
+        unsafe { SendMessageW(h, WM_CLOSE, 0, 0) };
+    } else {
+        tab_close_at(h, active);
+    }
+}
 
 /// Closes tab `i` (the last one stays). The listing changes only when the active tab was the one closed.
 fn tab_close_at(h: HWND, i: usize) {
@@ -1275,14 +1286,18 @@ fn toggle_view(h: HWND) {
     reload(h);
 }
 
-/// Address box in search mode ("? terms").
+/// Address box in search mode: empty, a grey hint says what typing does (a "?" in front still works, for those used to it).
 fn search_focus() {
     let edit = ST.with_borrow(|st| st.edit);
+    ui::set_asking(true);
+    let hint = w(t!("Поиск файлов на всех дисках", "Search files on every drive", ja: "すべてのドライブのファイルを検索", pt: "Pesquisar arquivos em todas as unidades", zh: "在所有驱动器中搜索文件"));
     unsafe {
-        SetWindowTextW(edit, w("? ").as_ptr());
+        SetWindowTextW(edit, w("").as_ptr());
+        SendMessageW(edit, 0x1501, 1, hint.as_ptr() as isize); // EM_SETCUEBANNER, shown while focused too
         SetFocus(edit);
     }
-    put(edit, EM_SETSEL, 2, 2);
+    ui::set_asking(true); // SetFocus ran the focus handlers; the box is still taking a search
+    unsafe { InvalidateRect(ST.with_borrow(|st| st.tab), ptr::null(), 0) }; // the pill's magnifier
 }
 
 /// Wallpaper for the desktop window.
@@ -1361,7 +1376,7 @@ mod wall {
 /// Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 mod sh {
     use std::{cell::RefCell, ffi::c_void, os::windows::ffi::OsStrExt, path::PathBuf};
-    use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
+    use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
     #[derive(Clone, Copy)]
     pub enum Op { Copy, Move, Delete }
@@ -1499,18 +1514,21 @@ mod sh {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
-            fo.SetOperationFlags(FOF_ALLOWUNDO)?;
+            fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?; // a taken name is asked about, like Explorer (#433)
             fo.CopyItems(&OleGetClipboard()?, &item(to)?)?;
             fo.PerformOperations()
         }
     }
 
     /// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
+    /// A name that is taken in `to` gets Explorer's own box (replace, skip, decide for each); a copy into the folder it came
+    /// from still becomes "name - Copy". Renaming every clash on the quiet doubled folders and left the old file under the
+    /// name people open (#433).
     pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
-            fo.SetOperationFlags(FOF_ALLOWUNDO)?;
+            fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR })?;
             let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
             for p in from {
                 let it = item(p)?;
@@ -1603,15 +1621,9 @@ mod sh {
     }
 
     /// What is on the system clipboard as files: (paths, cut?). None = no files there.
-    pub fn can_paste_files() -> bool {
-        use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
-        let offered = |name: &str| unsafe {
-            let id = RegisterClipboardFormatW(super::w(name).as_ptr());
-            id != 0 && IsClipboardFormatAvailable(id) != 0
-        };
-        // Query advertised formats without rendering delayed data from a clipboard owner.
-        (unsafe { IsClipboardFormatAvailable(15) != 0 }) || offered("Shell IDList Array")
-            || ((offered("FileGroupDescriptorW") || offered("FileGroupDescriptor")) && offered("FileContents"))
+    /// Something Paste can take: files, or shell items such as a phone's (#160). Without either it is greyed out (#438).
+    pub fn can_paste() -> bool {
+        unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() }
     }
 
     pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
@@ -1635,12 +1647,23 @@ mod sh {
     struct Pidls(Vec<*mut ITEMIDLIST>);
     impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }
 
-    /// A shell UI object (IContextMenu, IDataObject...) for items that all live in one folder.
+    /// Shell menus, clipboard and drag data all use the same item binding.
     fn ui<T: Interface>(h: HWND, paths: &[PathBuf]) -> Result<T> {
+        selection_ui(h, paths, super::desk())
+    }
+
+    fn selection_ui<T: Interface>(h: HWND, paths: &[PathBuf], desktop: bool) -> Result<T> {
         unsafe {
             let mut abs = Pidls(vec![]);
             for p in paths {
                 abs.0.push(SHGetIDListFromObject(&item(p)?)?);
+            }
+            if desktop && paths.windows(2).any(|p| p[0].parent() != p[1].parent()) {
+                // User and Public Desktop files have different filesystem parents. Binding a Public Desktop
+                // child ID to the first item's folder can target another file with the same name.
+                // Full PIDLs remain relative to their common virtual Desktop parent.
+                let ids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|p| p.cast_const()).collect();
+                return SHGetDesktopFolder()?.GetUIObjectOf(h, &ids, None);
             }
             let parent: IShellFolder = SHBindToParent(abs.0[0], None)?;
             let kids: Vec<*const ITEMIDLIST> = abs.0.iter().map(|&p| ILFindLastID(p) as *const _).collect();
@@ -1781,6 +1804,35 @@ mod sh {
                 keep_on_screen(before);
             }
             Ok(None)
+        }
+    }
+
+    #[test]
+    fn mixed_desktop_selection_keeps_same_named_files_distinct() {
+        use std::fs;
+
+        init();
+        let root = std::env::temp_dir().join(format!("rx-mixed-desktop-{}", std::process::id()));
+        let paths = [root.join("user").join("same.txt"), root.join("public").join("same.txt")];
+        for path in &paths {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"desktop selection fixture").unwrap();
+        }
+        unsafe {
+            let data: IDataObject = selection_ui(HWND::default(), &paths, true).unwrap();
+            let selected = hdrop_paths(&data).unwrap();
+            let cm: IContextMenu = selection_ui(HWND::default(), &paths, true).unwrap();
+            let menu = CreatePopupMenu().unwrap();
+            let loaded = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
+            let menu_items = GetMenuItemCount(Some(menu));
+            DestroyMenu(menu).unwrap();
+            // the shell answers with long names, TEMP may be a short one (RUNNER~1 on CI)
+            let real = |v: &[PathBuf]| { let mut v: Vec<PathBuf> = v.iter().map(|p| fs::canonicalize(p).unwrap()).collect(); v.sort(); v };
+            let (got, want) = (real(&selected), real(&paths));
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(got, want);
+            loaded.ok().unwrap();
+            assert!(menu_items > 0);
         }
     }
 
@@ -1963,6 +2015,74 @@ mod sh {
     pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
         let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), lit: std::cell::Cell::new(-1) }.into();
         unsafe { RegisterDragDrop(HWND(list), &t) }
+    }
+
+    /// Files dropped onto a tab go into that tab's folder; held over another tab for a moment, that tab opens, so they
+    /// can be dropped into its list (or a second window's) instead.
+    #[implement(IDropTarget)]
+    struct TabDrop { main: isize, chrome: isize, first: std::cell::RefCell<Option<PathBuf>> }
+
+    thread_local! { static OVER: std::cell::Cell<Option<(usize, std::time::Instant)>> = const { std::cell::Cell::new(None) }; }
+
+    impl TabDrop {
+        /// The tab under the drag and its folder, when something can be dropped there (not into an open archive).
+        fn target(&self, pt: &POINTL) -> Option<(usize, PathBuf)> {
+            let mut p = windows_sys::Win32::Foundation::POINT { x: pt.x, y: pt.y };
+            let i = unsafe {
+                windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.chrome as _, &mut p);
+                super::ui::tab_at(self.chrome as _, p.x, p.y)?
+            };
+            let dir = super::ST.with(|c| c.try_borrow().ok().and_then(|s| s.tabs.get(i).cloned()))?;
+            dir.is_dir().then_some((i, dir))
+        }
+
+        fn over(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL) -> DROPEFFECT {
+            let Some((i, _)) = self.target(pt) else {
+                OVER.set(None);
+                return DROPEFFECT_NONE;
+            };
+            let active = super::ST.with(|c| c.try_borrow().map_or(i, |s| s.active));
+            match OVER.get() {
+                Some((j, since)) if j == i => {
+                    if i != active && since.elapsed().as_millis() > 700 {
+                        // the tab opens under the pointer, like a browser's
+                        unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::ui::WM_UI, WPARAM(1), LPARAM(i as isize)); }
+                        OVER.set(None);
+                    }
+                }
+                _ => OVER.set(Some((i, std::time::Instant::now()))),
+            }
+            if copies(k, self.first.borrow().as_ref(), &self.target(pt).map(|t| t.1).unwrap_or_default()) { DROPEFFECT_COPY } else { DROPEFFECT_MOVE }
+        }
+    }
+
+    impl IDropTarget_Impl for TabDrop_Impl {
+        fn DragEnter(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+            *self.first.borrow_mut() = o.ok().ok().and_then(|o| hdrop_paths(o).ok()).and_then(|v| v.into_iter().next());
+            unsafe { *e = self.over(k, pt) };
+            Ok(())
+        }
+        fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = self.over(k, pt) }; Ok(()) }
+        fn DragLeave(&self) -> Result<()> { OVER.set(None); Ok(()) }
+        fn Drop(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+            OVER.set(None);
+            unsafe { *e = DROPEFFECT_NONE };
+            let Some((_, to)) = self.target(pt) else { return Ok(()) };
+            let paths = hdrop_paths(o.ok()?)?;
+            // like the list: same drive moves, other drive copies, Ctrl forces copy; a folder never goes into itself
+            let copy = copies(k, paths.first(), &to);
+            let paths: Vec<PathBuf> = to_do(paths, &to, copy).into_iter().filter(|p| !to.starts_with(p)).collect();
+            if paths.is_empty() { return Ok(()); }
+            unsafe { *e = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } };
+            let _ = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
+            unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
+            Ok(())
+        }
+    }
+
+    pub fn register_tab_drop(chrome: *mut c_void, main: isize) -> Result<()> {
+        let t: IDropTarget = TabDrop { main, chrome: chrome as isize, first: Default::default() }.into();
+        unsafe { RegisterDragDrop(HWND(chrome), &t) }
     }
 
     #[cfg(test)]
@@ -2434,6 +2554,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         match m {
             WM_CREATE => {
+                ui::set_dpi(GetDpiForWindow(h));
                 let inst = GetModuleHandleW(ptr::null());
                 // desktop mode has no tab bar / address bar: the null handles are harmless to every SendMessage below
                 let (mut tab, mut edit) = (0 as HWND, 0 as HWND);
@@ -2443,7 +2564,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     tab = CreateWindowExW(0, w("RxChrome").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                     ui::nav_init(CreateWindowExW(0, w("RxNav").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
                     edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, tab, 0 as _, inst, ptr::null());
-                    put(edit, WM_SETFONT, ui::font(14, 400, ui::ui_face()) as usize, 1);
                     EDIT_OLD.store(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
                 }
                 let view = if desk() { LVS_ICON } else { LVS_REPORT };
@@ -2479,7 +2599,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     col(list, 1, t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期"), ui::sc(160), false);
                     col(list, 2, t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型"), ui::sc(140), false);
                     col(list, 3, t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), ui::sc(96), true);
-                    ui::style_list(list);
+                    ui::style_browser_list(list, edit);
                     if single_click() { put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
                     preview::attach(list);
                 }
@@ -2487,6 +2607,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 if !desk() { ui::place_edit(tab); }
                 let _ = sh::register_drop(list as _, h as isize);
                 if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders
+                if !desk() { let _ = sh::register_tab_drop(tab as _, h as isize); } // files dropped onto a tab go to its folder
                 if desk() && icons_hidden() { ShowWindow(list, SW_HIDE); }
                 // live wallpaper: the list is see-through (colour key), so over empty desktop OLE finds the wallpaper window under it,
                 // and walks up from there to the desktop window: it must accept the drop too
@@ -2503,6 +2624,32 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 } else {
                     shellwin::navigated(&cur_dir());
                     shellwin::register(h as isize);
+                }
+                0
+            }
+            WM_DPICHANGED => {
+                let old = ui::sc(96) as isize;
+                let dpi = (wp & 0xFFFF) as isize;
+                if dpi == 0 || dpi == old { return 0; }
+                let list = ST.with_borrow(|st| st.list);
+                ui::set_dpi(dpi as u32);
+                if desk() {
+                    // The desktop spans the virtual screen, independently of the suggested window rectangle.
+                    apply_icon_size(list);
+                    place_desk_list(list);
+                    InvalidateRect(list, ptr::null(), 1);
+                } else {
+                    let widths = [0, 1, 2, 3].map(|i| put(list, LVM_GETCOLUMNWIDTH, i, 0));
+                    ui::restyle(h);
+                    let r = &*(lp as *const RECT);
+                    SetWindowPos(h, ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    let mut client = RECT::default();
+                    GetClientRect(h, &mut client);
+                    ui::layout_children(client.right, client.bottom);
+                    // Layout normally fills the Name column; across a DPI change, scale the user's actual widths instead.
+                    for (i, width) in widths.into_iter().enumerate() {
+                        put(list, LVM_SETCOLUMNWIDTH, i, (width * dpi + old / 2) / old);
+                    }
                 }
                 0
             }
@@ -2593,10 +2740,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             _ => {}
                         }
                     }
+                    20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::MAPDRIVE) => map_drive_dialog(h),
                     20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { load(h, p); } } } // a folder in the left pane
                     23 => bg_menu(h), // the folder menu: a long list leaves no empty spot to right-click (#320)
                     21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
-                    22 => { if let Some(p) = ui::nav_path(lp as usize).filter(|p| !sh::is_portable(p)) { let _ = sh::show(h, &[p], &[], false); ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); } } // right-click in the left pane: Eject etc.
+                    22 => { if let Some(p) = ui::nav_path(lp as usize).filter(|p| !sh::is_portable(p) && p.as_os_str() != ui::MAPDRIVE) { let _ = sh::show(h, &[p], &[], false); ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); } } // right-click in the left pane: Eject etc.
                     _ => {}
                 }
                 0
@@ -2735,6 +2883,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     LVN_KEYDOWN => {
                         let vk = (*(lp as *const NMLVKEYDOWN)).wVKey as u32;
                         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                        let shift = GetKeyState(0x10) < 0; // VK_SHIFT
                         if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x73) { return 0; } // browsing keys make no sense on the desktop
                         let (list, dir, paths) = selected();
                         match vk {
@@ -2768,6 +2917,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 return 0;
                             }
                             0x56 if ctrl => paste(h, &dir),
+                            // Ctrl+N: another tab, like the + button; Ctrl+Shift+N (and Ctrl+N on the desktop, which has no tabs): a new
+                            // folder with its name box open, as in Explorer
+                            0x4E if ctrl && !shift && !desk() => tab_new(),
                             0x4E if ctrl => {
                                 let made = new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true);
                                 reload(h);
@@ -2778,7 +2930,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             0x74 => {} // F5: just the reload below
                             0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
                             0x54 if ctrl => tab_new(),
-                            0x57 if ctrl => { tab_close(h); return 0; }
                             0x09 if ctrl => {
                                 let next = ST.with_borrow(|st| (st.active + 1) % st.tabs.len());
                                 tab_select(h, next);
@@ -2856,9 +3007,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32) as usize;
                     let p = PathBuf::from(String::from_utf16_lossy(&buf[..n]).trim().trim_matches('"'));
                     let text = String::from_utf16_lossy(&buf[..n]);
-                    if let Some(q) = text.trim().strip_prefix('?') {
+                    let query = if ui::asking() { Some(text.trim().trim_start_matches('?')) } else { text.trim().strip_prefix('?') };
+                    if let Some(q) = query {
                         if !q.trim().is_empty() { search(h, q.trim()); SetFocus(list); return 0; } // keep the query in the bar
-                    } else if p.is_dir() || zipx::split_zip(&p).is_some() { load(h, p); } // also a path inside a .zip
+                    } else {
+                        // \\server\share that is not open yet: Windows asks for the login (#23)
+                        let s = p.to_string_lossy();
+                        if s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !p.is_dir() { net_connect(h, &p); }
+                        if p.is_dir() || zipx::split_zip(&p).is_some() { load(h, p); } // also a path inside a .zip
+                    }
                 }
                 SetWindowTextW(edit, w(&cur_dir().to_string_lossy()).as_ptr()); // also undoes a bad path / Esc
                 SetFocus(list);
@@ -2917,12 +3074,8 @@ fn main() {
         file_menu::windows_menu(env::args_os().skip(2).map(PathBuf::from).collect());
         return;
     }
-    let mut args = env::args().skip(1);
-    if args.next().as_deref() == Some(OPEN_WINDOWS_SETTINGS) {
-        if let (Some(uri @ (DISPLAY_SETTINGS | PERSONALIZATION_SETTINGS)), None) = (args.next().as_deref(), args.next()) {
-            winrust_common::settings::open_windows(uri);
-        }
-        return;
+    if env::args().nth(1).as_deref() == Some("--settings") {
+        return winrust_common::settings::open_and_wait(&env::args().nth(2).unwrap_or_default());
     }
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|_| !bin) {
@@ -2947,7 +3100,7 @@ fn main() {
     if !bin && env::args().nth(1).as_deref() != Some("--desktop") && single_marker().exists() && give_to_open_window() { return; }
     sh::init();
     unsafe {
-        SetProcessDPIAware(); // sharp text at any scaling; every size below goes through ui::sc
+        // DPI awareness is declared in the manifest. The screen DPI is just the startup default.
         ui::init_scale();
         ui::gdiplus_start();
         ui::dark_mode();
@@ -2956,13 +3109,17 @@ fn main() {
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RustExplorer");
         let desktop = env::args().nth(1).as_deref() == Some("--desktop");
+        if desktop {
+            // a Progman window of ours up before Explorer's kept a sign-in Explorer from becoming the shell (no Settings, no Win+I)
+            winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
+        }
         // desktop without a wallpaper file shows black, not window white
         // desktop: COLOR_BACKGROUND, the user's solid colour when there is no picture, never black (#108, #111)
         let bg = if desktop { windows_sys::Win32::Graphics::Gdi::GetSysColorBrush(1) as _ } else { windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(ui::pal().bg) };
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(ui::proc), hInstance: inst, lpszClassName: w("RxChrome").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(ui::nav_proc), hInstance: inst, lpszClassName: w("RxNav").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: bg, ..std::mem::zeroed() });
-        if desktop {
+        let browser = if desktop {
             DESKTOP.store(true, Relaxed);
             // the whole screen: it paints the wallpaper too; the icon list sits above the bar (desk_top / desk_bottom)
             // class "Progman" like explorer's desktop, so Wallpaper Engine & co. find it; title "rs-desktop" tells it apart
@@ -2974,6 +3131,7 @@ fn main() {
             let (vx, vy, vw, vh) = virt(); // every monitor: the wallpaper reaches the secondary ones too (#67)
             let d = CreateWindowExW(WS_EX_TOOLWINDOW, pm.as_ptr(), w("rs-desktop").as_ptr(), WS_POPUP, vx, vy, vw, vh, 0 as _, 0 as _, inst, ptr::null());
             SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            ptr::null_mut()
         } else {
             if let Some((c, a)) = fs::read_to_string(sort_file()).ok().as_deref().and_then(parse_sort) {
                 SORT_COL.store(c, Relaxed); // the order the last window had (#218)
@@ -2992,9 +3150,20 @@ fn main() {
                 }
                 None => { ShowWindow(win, SW_SHOWNORMAL); }
             }
-        }
+            win
+        };
         let mut msg = std::mem::zeroed();
         while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
+            // Before translating or dispatching to the focused child: the list, address/search
+            // edit and navigation all share this shortcut, but owned dialogs have their own root.
+            if msg.message == WM_KEYDOWN && msg.wParam == b'W' as usize
+                && !browser.is_null() && GetAncestor(msg.hwnd, GA_ROOT) == browser && IsWindowEnabled(browser) != 0
+                && GetKeyState(VK_CONTROL as i32) < 0
+                && [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().all(|vk| GetKeyState(vk as i32) >= 0)
+            {
+                if msg.lParam & (1 << 30) == 0 { tab_close(browser); } // only the first key-down, never auto-repeat
+                continue;
+            }
             // Alt+Left / Right / Up / Enter arrive as WM_SYSKEYDOWN at the list, which never reports them: handle them here
             if msg.message == WM_SYSKEYDOWN && !desk() {
                 let act = match msg.wParam { 0x25 => 1, 0x27 => 2, 0x0D => 3, 0x26 => 4, _ => 0 };

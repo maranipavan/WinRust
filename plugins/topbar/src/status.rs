@@ -77,15 +77,15 @@ pub(crate) unsafe fn read_wifi() {
     let mut q = -1;
     if h.is_null() {
         let mut ver = 0u32;
-        if winrust_common::wlan::WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
+        if !winrust_common::wlan_api() || WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
             h = null_mut();
         }
         WLAN.set(h as usize);
     }
     if !h.is_null() {
         let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
-        if winrust_common::wlan::WlanEnumInterfaces(h, null(), &mut list) != 0 {
-            winrust_common::wlan::WlanCloseHandle(h, null()); // stale handle (service restarted): reopen next time
+        if WlanEnumInterfaces(h, null(), &mut list) != 0 {
+            WlanCloseHandle(h, null()); // stale handle (service restarted): reopen next time
             WLAN.set(0);
         } else {
             let l = &*list;
@@ -95,15 +95,15 @@ pub(crate) unsafe fn read_wifi() {
                 if ifc.isState != wlan_interface_state_connected {
                     continue;
                 }
-                if winrust_common::wlan::WlanQueryInterface(h, &ifc.InterfaceGuid, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0 {
+                if WlanQueryInterface(h, &ifc.InterfaceGuid, wlan_intf_opcode_current_connection, null(), &mut size, &mut data, null_mut()) == 0 {
                     q = (*(data as *const WLAN_CONNECTION_ATTRIBUTES)).wlanAssociationAttributes.wlanSignalQuality as i32;
-                    winrust_common::wlan::WlanFreeMemory(data);
+                    WlanFreeMemory(data);
                 } else {
                     // the details need the location permission (Windows 11 24H2): still Wi-Fi, never "cable" (#174)
                     q = q.max(100);
                 }
             }
-            winrust_common::wlan::WlanFreeMemory(list as *const _);
+            WlanFreeMemory(list as *const _);
         }
     }
     WIFI.set(q);

@@ -124,23 +124,26 @@ pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
 
 /// Plain paths on a drive (not shell items like a phone or a library), and the destination not inside a source.
 pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
-    let mut names = std::collections::HashSet::new();
-    to.is_dir() && to.has_root() && !from.is_empty() && from.iter().all(|src| {
-        let Some(name) = src.file_name() else { return false };
-        src.has_root() && fs::symlink_metadata(src).is_ok() && !to.starts_with(src)
-            && names.insert(name.to_string_lossy().to_lowercase())
-            && fs::symlink_metadata(to.join(name)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    })
+    to.is_dir() && to.has_root() && !from.is_empty() && from.iter().all(|p| p.has_root() && fs::symlink_metadata(p).is_ok() && !to.starts_with(p))
+}
+
+/// Some source's name is already taken in `to` (its own folder included).
+pub fn clashes(from: &[PathBuf], to: &Path) -> bool {
+    from.iter().any(|p| p.file_name().is_some_and(|n| fs::symlink_metadata(to.join(n)).is_ok()))
 }
 
 /// The destination accepts new files without elevation (otherwise the shell copy asks for it).
 pub fn writable(dir: &Path) -> bool {
     let t = dir.join(format!(".winrust-{}.tmp", std::process::id()));
-    if let Ok(file) = fs::File::create_new(&t) {
-        drop(file);
-        return fs::remove_file(&t).is_ok();
-    }
-    false
+    let ok = fs::File::create(&t).is_ok();
+    let _ = fs::remove_file(&t);
+    ok
+}
+
+/// Same volume: a move is a rename there, the shell does that instantly.
+pub fn same_volume(a: &Path, b: &Path) -> bool {
+    let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+    root(a).is_some() && root(a) == root(b)
 }
 
 // ---------- copying ----------
@@ -183,23 +186,25 @@ fn copy_file(src: &Path, dst: &Path, size: u64, p: &Progress) -> std::io::Result
     if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
-/// Copy only into unused destination names. The shell handles moves and name conflicts.
-pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf) -> bool {
-    let what = t!("Копирование", "Copying", ja: "コピー中", pt: "Copiando", zh: "正在复制").to_string();
-    spawn(h, what, move |p| copy_now(&from, &to, p))
+/// Copies `from` into `to` (names that exist there get " (2)"); `then_delete` = a move across drives: the sources go away
+/// only when every file arrived.
+pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf, then_delete: bool) -> bool {
+    let what = if then_delete { t!("Перемещение", "Moving", ja: "移動中", pt: "Movendo", zh: "正在移动") } else { t!("Копирование", "Copying", ja: "コピー中", pt: "Copiando", zh: "正在复制") }.to_string();
+    spawn(h, what, move |p| copy_now(&from, &to, then_delete, p))
 }
 
-fn copy_now(from: &[PathBuf], to: &Path, p: &Progress) -> Result<(), String> {
+fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Result<(), String> {
     let mut entries = vec![];
     for src in from {
-        let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?;
-        walk(src, PathBuf::from(name), &mut entries).map_err(|e| format!("{}: {e}", src.display()))?;
+        let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?.to_string_lossy().into_owned();
+        let top = free_name(to, &name, src.is_dir());
+        walk(src, PathBuf::from(top.file_name().unwrap()), &mut entries).map_err(|e| format!("{}: {e}", src.display()))?;
     }
     p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
     p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
     for (_, rel, size) in &entries {
         if size.is_none() {
-            fs::create_dir(to.join(rel)).map_err(|e| format!("{}: {e}", to.join(rel).display()))?;
+            fs::create_dir_all(to.join(rel)).map_err(|e| format!("{}: {e}", to.join(rel).display()))?;
         }
     }
     let mut files: Vec<&Entry> = entries.iter().filter(|e| e.2.is_some()).collect();
@@ -223,7 +228,14 @@ fn copy_now(from: &[PathBuf], to: &Path, p: &Progress) -> Result<(), String> {
     let errors = errors.into_inner().unwrap();
     if !errors.is_empty() {
         let more = if errors.len() > 5 { format!("\n... and {} more", errors.len() - 5) } else { String::new() };
-        return Err(format!("{} file(s) were not copied:\n{}{more}", errors.len(), errors[..errors.len().min(5)].join("\n")));
+        let kept = if then_delete { "\nNothing was deleted from the source." } else { "" };
+        return Err(format!("{} file(s) were not copied:\n{}{more}{kept}", errors.len(), errors[..errors.len().min(5)].join("\n")));
+    }
+    if then_delete {
+        for src in from {
+            let r = if fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) { fs::remove_dir_all(src) } else { fs::remove_file(src) };
+            r.map_err(|e| format!("Copied, but {} could not be removed: {e}", src.display()))?;
+        }
     }
     Ok(())
 }
@@ -369,21 +381,36 @@ mod tests {
     }
 
     #[test]
-    fn copies_a_tree_and_defers_collisions_to_the_shell() {
+    fn a_taken_name_is_a_clash() {
+        let (src, dst) = (tmp("clash-src"), tmp("clash-dst"));
+        fs::write(src.join("a.txt"), "src").unwrap();
+        fs::write(src.join("b.txt"), "b").unwrap();
+        fs::create_dir(src.join("sub")).unwrap();
+        assert!(!clashes(&[src.join("a.txt"), src.join("b.txt"), src.join("sub")], &dst), "an empty destination");
+        fs::write(dst.join("A.TXT"), "dst").unwrap(); // names are compared the way NTFS does: case aside
+        assert!(clashes(&[src.join("b.txt"), src.join("a.txt")], &dst));
+        assert!(!clashes(&[src.join("b.txt")], &dst));
+        fs::create_dir(dst.join("sub")).unwrap();
+        assert!(clashes(&[src.join("sub")], &dst), "a folder of the same name");
+        assert!(clashes(&[src.join("b.txt")], &src), "a paste into the folder it came from");
+        let _ = (fs::remove_dir_all(&src), fs::remove_dir_all(&dst));
+    }
+
+    #[test]
+    fn copies_a_tree_and_moves_it() {
         let d = tmp("copy");
         tree(&d);
         fs::create_dir(d.join("dst")).unwrap();
         let p = Progress::new(String::new());
-        copy_now(&[d.join("src")], &d.join("dst"), &p).unwrap();
+        copy_now(&[d.join("src")], &d.join("dst"), false, &p).unwrap();
         assert_eq!(fs::read_to_string(d.join("dst/src/one.txt")).unwrap(), "hello");
         assert_eq!(fs::read(d.join("dst/src/a/two.bin")).unwrap().len(), 300_000);
         assert!(d.join("dst/src/a/b/empty").is_file());
         assert_eq!((p.files.load(Relaxed), p.total_files.load(Relaxed)), (3, 3));
         assert_eq!(p.bytes.load(Relaxed), p.total_bytes.load(Relaxed));
-        assert!(!can_fast_copy(&[d.join("src")], &d.join("dst")));
-        assert!(copy_now(&[d.join("src")], &d.join("dst"), &p).is_err());
-        assert!(!d.join("dst/src (2)").exists());
-        assert!(d.join("src/one.txt").is_file());
+        // again: the existing name gets " (2)", and as a move the source goes away
+        copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap();
+        assert!(d.join("dst/src (2)/a/two.bin").is_file() && !d.join("src").exists());
         assert!(!can_fast_copy(&[d.join("dst")], &d.join("dst/src")), "into itself");
         let _ = fs::remove_dir_all(&d);
     }
@@ -535,7 +562,7 @@ mod tests {
             super::super::sh::fileop(std::ptr::null_mut(), super::super::sh::Op::Copy, &[src.clone()], &dst_old).unwrap();
             let old = t.elapsed();
             let t = Instant::now();
-            copy_now(&[src.clone()], &dst_new, &Progress::new(String::new())).unwrap();
+            copy_now(&[src.clone()], &dst_new, false, &Progress::new(String::new())).unwrap();
             let new = t.elapsed();
             println!("BENCH copy {}: IFileOperation {:.2} s, ours {:.2} s", src.file_name().unwrap().to_string_lossy(), old.as_secs_f64(), new.as_secs_f64());
         }
@@ -544,5 +571,11 @@ mod tests {
         println!("BENCH zip small: ours {:.2} s", t.elapsed().as_secs_f64());
     }
 
-
+    #[test]
+    fn volumes_and_names() {
+        assert!(same_volume(Path::new(r"C:\a"), Path::new(r"c:\b\c")));
+        assert!(!same_volume(Path::new(r"C:\a"), Path::new(r"D:\a")));
+        assert_eq!(zip_name(Path::new(r"a\b\c.txt")), "a/b/c.txt");
+        assert!(is_archive(Path::new("x.ZIP")) && is_archive(Path::new("y.7z")) && !is_archive(Path::new("z.rar")));
+    }
 }

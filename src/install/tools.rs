@@ -3,8 +3,61 @@ use crate::*;
 
 // ---------- wiztree, photoview, debloat: small stand-alone tools, one exe each in its own Program Files folder ----------
 
+/// WinRust Disk's own folder. It used to be Program Files\wiztree, which on a case-blind file system is the folder of the
+/// real WizTree: installing overwrote its WizTree.exe, the updater kept doing so, and removing deleted the folder (#410).
 pub(crate) fn wz_dir() -> PathBuf {
-    program_files().join(i18n::DISK_TOOL_DIR)
+    program_files().join("winrust-disk")
+}
+
+/// Where v0.8.1 and older put WinRust Disk.
+fn wz_old() -> PathBuf {
+    program_files().join(r"wiztree\wiztree.exe")
+}
+
+/// Our wiztree.exe, not the real WizTree.exe that may share its path: ours carries the WinRust name in its texts.
+fn ours(exe: &Path) -> bool {
+    fs::read(exe).is_ok_and(|b| has_mark(&b))
+}
+
+fn has_mark(b: &[u8]) -> bool {
+    b.windows(7).any(|w| w == b"WinRust")
+}
+
+/// An install of v0.8.1 or older is still in Program Files\wiztree.
+pub(crate) fn wz_old_install() -> bool {
+    wz_old().is_file() && ours(&wz_old())
+}
+
+/// Takes our old exe out of Program Files\wiztree. Only that file: the folder goes only if it is empty afterwards, so the
+/// real WizTree living there keeps everything of its own.
+fn wz_drop_old() {
+    let old = wz_old();
+    if !wz_old_install() {
+        return;
+    }
+    i18n::proc::kill_exe(&old);
+    soft(&old.display().to_string(), retry(|| fs::remove_file(&old)));
+    if let Some(d) = old.parent() {
+        let _ = fs::remove_dir(d); // fails while anything else is in there, as it should
+    }
+}
+
+/// Runs a delete again for ~6 s while Windows or an antivirus still holds a file of a process that was just ended (#422).
+/// Gone already counts as done.
+fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> Result<(), String> {
+    let mut r = f();
+    for _ in 0..30 {
+        match &r {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && matches!(e.raw_os_error(), Some(5 | 32 | 145)) => {}
+            _ => break,
+        }
+        thread::sleep(std::time::Duration::from_millis(200));
+        r = f();
+    }
+    match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn pv_dir() -> PathBuf {
@@ -26,9 +79,9 @@ pub(crate) fn db_dir() -> PathBuf {
 /// Copies `exe` out of the payload into `dir` (an update: the running copy is killed first) and adds the Start Menu shortcut `lnk`.
 pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(), String> {
     with_payload(&[exe], |d| {
-        let _ = run("taskkill", &["/f", "/im", exe]);
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let dst = dir.join(exe);
+        i18n::proc::kill_exe(&dst);
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         put(&d.join(exe), &dst)?;
         if let Some(n) = lnk {
             shortcut(&start_lnk(n), &dst, "")?;
@@ -37,19 +90,16 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
     })
 }
 
+/// Preserve unrelated files in standalone application directories.
 pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(), String> {
     if let Some(n) = lnk {
         let _ = fs::remove_file(start_lnk(n));
     }
-    let _ = run("taskkill", &["/f", "/im", exe]);
+    i18n::proc::kill_exe(&dir.join(exe));
     if lnk.is_some() {
         return super::retry::remove_owned_file(dir, exe);
     }
-    match super::retry_file_operation(|| fs::remove_dir_all(dir)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{}: {e}", dir.display())),
-    }
+    retry(|| fs::remove_dir_all(dir)).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 pub(crate) fn st_install() -> Result<(), String> {
@@ -81,9 +131,9 @@ pub(crate) const FILES_EXE: &str = "rs-files.exe";
 
 pub(crate) fn files_install() -> Result<(), String> {
     with_payload(&["rust-explorer.exe"], |d| {
-        let _ = run("taskkill", &["/f", "/im", FILES_EXE]);
-        fs::create_dir_all(files_dir()).map_err(|e| e.to_string())?;
         let dst = files_dir().join(FILES_EXE);
+        i18n::proc::kill_exe(&dst);
+        fs::create_dir_all(files_dir()).map_err(|e| e.to_string())?;
         put(&d.join("rust-explorer.exe"), &dst)?;
         shortcut(&start_lnk("WinRust Explorer"), &dst, "")?;
         Ok(())
@@ -94,20 +144,16 @@ pub(crate) fn files_uninstall() -> Result<(), String> {
     tool_remove(FILES_EXE, &files_dir(), Some("WinRust Explorer"))
 }
 
+/// Also moves an old install out of the real WizTree's folder: the shortcut then points at the new place.
 pub(crate) fn wz_install() -> Result<(), String> {
-    with_payload(&[i18n::DISK_TOOL_EXE], |payload| {
-        let dir = wz_dir();
-        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let dst = dir.join(i18n::DISK_TOOL_EXE);
-        put(&payload.join(i18n::DISK_TOOL_EXE), &dst)?;
-        shortcut(&start_lnk("WinRust Disk"), &dst, "")?;
-        Ok(())
-    })
+    tool_install("wiztree.exe", &wz_dir(), Some("WinRust Disk"))?;
+    wz_drop_old();
+    Ok(())
 }
 
 pub(crate) fn wz_uninstall() -> Result<(), String> {
-    super::retry::remove_owned_file(&wz_dir(), i18n::DISK_TOOL_EXE)?;
-    let _ = fs::remove_file(start_lnk("WinRust Disk"));
+    tool_remove("wiztree.exe", &wz_dir(), Some("WinRust Disk"))?;
+    wz_drop_old();
     Ok(())
 }
 

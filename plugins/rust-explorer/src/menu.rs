@@ -27,6 +27,11 @@ thread_local! {
 }
 
 unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked: bool, sep: bool, sub: HMENU) {
+    insert_as(m, id, label, glyph, checked, sep, sub, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn insert_as(m: HMENU, id: usize, label: &str, glyph: &'static str, checked: bool, sep: bool, sub: HMENU, off: bool) {
     let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
     let mut e = Box::new(Entry { msaa_sig: 0xAA0D_F00D, msaa_len: label.len() as u32 - 1, msaa_text: ptr::null(), label, glyph, checked, shell: false, default: false, bitmap: ptr::null_mut(), checkmarks: [ptr::null_mut(); 2], sep, sub: !sub.is_null() });
     e.msaa_text = e.label.as_ptr();
@@ -34,7 +39,7 @@ unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked:
     mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
     mi.fMask = MIIM_FTYPE | MIIM_ID | MIIM_DATA | MIIM_STATE | if sub.is_null() { 0 } else { MIIM_SUBMENU };
     mi.fType = MFT_OWNERDRAW | if sep { MFT_SEPARATOR } else { 0 };
-    mi.fState = if checked { MFS_CHECKED } else { 0 };
+    mi.fState = if checked { MFS_CHECKED } else { 0 } | if off { MFS_DISABLED } else { 0 };
     mi.wID = id as u32;
     mi.hSubMenu = sub;
     mi.dwItemData = &*e as *const Entry as usize;
@@ -44,6 +49,10 @@ unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked:
 
 pub unsafe fn item(m: HMENU, id: usize, glyph: &'static str, label: &str, checked: bool) {
     insert(m, id, label, glyph, checked, false, std::ptr::null_mut());
+}
+
+pub unsafe fn item_off(m: HMENU, id: usize, glyph: &'static str, label: &str) {
+    insert_as(m, id, label, glyph, false, false, ptr::null_mut(), true);
 }
 
 pub unsafe fn sep(m: HMENU) {
@@ -271,7 +280,7 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         fill(dc, RECT { left: r.left + sc(12), top: y, right: r.right - sc(12), bottom: y + 1 }, pal().line, 0);
         return true;
     }
-    if di.itemState & ODS_SELECTED != 0 {
+    if di.itemState & (ODS_SELECTED | ODS_GRAYED | ODS_DISABLED) == ODS_SELECTED {
         fill(dc, RECT { left: r.left + sc(4), top: r.top + sc(1), right: r.right - sc(4), bottom: r.bottom - sc(1) }, pal().hover, sc(8));
     }
     let disabled = di.itemState & (ODS_GRAYED | ODS_DISABLED) != 0;

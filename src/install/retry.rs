@@ -70,10 +70,10 @@ mod disk_tests {
         fs::create_dir_all(&private).unwrap();
         fs::write(legacy.join("WizTree.exe"), b"third party").unwrap();
         fs::write(private.join("notes"), b"keep").unwrap();
-        fs::write(private.join("winrust-disk.exe"), b"owned").unwrap();
-        remove_owned_file(&private, "winrust-disk.exe").unwrap();
-        remove_owned_file(&private, "winrust-disk.exe").unwrap();
-        assert!(!private.join("winrust-disk.exe").exists());
+        fs::write(private.join("wiztree.exe"), b"owned").unwrap();
+        remove_owned_file(&private, "wiztree.exe").unwrap();
+        remove_owned_file(&private, "wiztree.exe").unwrap();
+        assert!(!private.join("wiztree.exe").exists());
         assert_eq!(fs::read(private.join("notes")).unwrap(), b"keep");
         assert_eq!(fs::read(legacy.join("WizTree.exe")).unwrap(), b"third party");
         fs::remove_dir_all(root).unwrap();
