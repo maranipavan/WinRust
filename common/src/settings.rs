@@ -261,7 +261,7 @@ pub fn wait_for_explorer(max: Duration) -> bool {
 }
 
 fn has_desktop(p: u32) -> bool {
-    proc::same_session(p) && proc::cmdline(p).is_some_and(|c| c.contains("--desktop"))
+    proc::same_session(p) && proc::cmdline(p).is_some_and(|c| c.split_whitespace().any(|arg| arg.trim_matches('"') == "--desktop"))
 }
 
 const LENT: &str = "Local\\WinRust-ExplorerLent";
@@ -287,6 +287,7 @@ fn run(uri: &str) {
     let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
     let mut lent = std::ptr::null_mut();
     let started = !explorer_shell();
+    let mut had_desktop = false;
     if started {
         use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
         let marker = w(LENT);
@@ -298,7 +299,8 @@ fn run(uri: &str) {
             return;
         }
         let desktops: Vec<_> = proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).collect();
-        if !desktops.is_empty() && !rx.is_file() {
+        had_desktop = !desktops.is_empty();
+        if had_desktop && !rx.is_file() {
             unsafe { CloseHandle(lent) };
             return;
         }
@@ -347,7 +349,10 @@ fn run(uri: &str) {
         }
         kill_stale();
         // Never tear down the native shell after a concurrent uninstall.
-        if rx.is_file() && crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") != Some(0) {
+        let key = r"HKCU\Software\rs-shell";
+        if had_desktop && rx.is_file() && crate::reg::get_dword(key, "ReplaceExplorer") == Some(1)
+            && crate::reg::get_dword(key, "NativeDesktop") != Some(1)
+        {
             proc::kill_shell_explorers();
             wait(20, || !explorer_shell());
             let desktop_up = || proc::pids("rust-explorer.exe").into_iter().any(has_desktop);
