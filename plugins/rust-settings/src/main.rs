@@ -784,6 +784,7 @@ fn pages() -> Vec<Page> {
             title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化", fr: "Personnalisation").into(),
             rows: vec![
                 Row::Cycle(t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面语言", fr: "Langue de l’interface").into(), lang_text, Op::UiLang),
+                toggle_row(t!("Поиск файлов по Alt+Space", "Alt+Space file search", ja: "Alt+Space でファイル検索", pt: "Pesquisa com Alt+Espaço", zh: "Alt+空格搜索文件", fr: "Recherche par Alt+Espace"), r"Software\WinRust", "AltSpace", 1, 1),
                 head(t!("Фон рабочего стола", "Desktop background", ja: "デスクトップの背景", pt: "Plano de fundo", zh: "桌面背景", fr: "Arrière-plan du bureau")),
                 Row::Item(t!("Выбрать картинку…", "Choose a picture…", ja: "画像を選択…", pt: "Escolher imagem…", zh: "选择图片…", fr: "Choisir une image…").into(), sys::wallpaper_name(), Cmd::Wallpaper),
                 head(t!("Оформление", "Appearance", ja: "外観", pt: "Aparência", zh: "外观", fr: "Apparence")),
@@ -2095,7 +2096,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     Some(Act::Page(i)) => goto(hwnd, i),
                     Some(Act::Flip(k, n, v)) => {
                         if sys::set_hkcu_dword(k, n, v) {
-                            if k == PERSONALIZE {
+                            if n == "AltSpace" {
+                                let h = FindWindowW(sys::wide("rs_launcher").as_ptr(), std::ptr::null());
+                                if !h.is_null() { PostMessageW(h, WM_APP + 31, 0, 0); }
+                            } else if k == PERSONALIZE {
                                 sys::announce_theme();
                             } else if k == ext::INET {
                                 ext::proxy_changed();

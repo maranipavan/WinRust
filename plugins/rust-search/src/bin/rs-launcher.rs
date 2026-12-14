@@ -789,6 +789,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         return 0;
     }
     match m {
+        m if m == WM_APP + 31 => {
+            configure_search_hotkey(h);
+            0
+        }
         WM_HOTKEY if wp >= MOD_KEY0 as usize => {
             if let Some(cmd) = st(|s| s.mod_keys.get(wp - MOD_KEY0 as usize).cloned()) {
                 run_mod_cmd(&cmd);
@@ -1909,8 +1913,22 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     }
 }
 
+unsafe fn configure_search_hotkey(h: HWND) {
+    UnregisterHotKey(h, 1);
+    if winrust_common::reg::get_dword(r"HKCU\Software\WinRust", "AltSpace") != Some(0) {
+        // A conflict must not take down Win+S, Run mode and the other launcher shortcuts.
+        RegisterHotKey(h, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32);
+    }
+}
+
+fn replacing_search() -> bool {
+    winrust_common::reg::get_text(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", "Debugger")
+        .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe /c exit"))
+}
+
 fn kill_search_host() {
-    winrust_common::proc::pids("SearchHost.exe").into_iter().for_each(winrust_common::proc::kill);
+    if !replacing_search() { return; }
+    winrust_common::proc::pids("SearchHost.exe").into_iter().filter(|&pid| winrust_common::proc::same_session(pid)).for_each(winrust_common::proc::kill);
 }
 
 /// Ends SearchHost the moment it opens a window (a WinEvent, no polling: a process snapshot costs ~9 ms, every 2 s that was
@@ -1923,7 +1941,7 @@ fn search_host_guard() {
         if id != 0 || child != 0 || unsafe { GetWindowThreadProcessId(w, &mut pid) } == 0 || pid == 0 || LAST.replace(pid) == pid {
             return;
         }
-        if winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("SearchHost.exe")) {
+        if winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("SearchHost.exe")) && replacing_search() {
             winrust_common::proc::kill(pid);
         }
     }
@@ -1955,6 +1973,7 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     unsafe {
+        if !FindWindowW(wide("rs_launcher").as_ptr(), null()).is_null() { return; }
         SetProcessDPIAware();
         let dc = GetDC(null_mut());
         let scale = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
@@ -1988,10 +2007,7 @@ fn main() {
         st(|s| s.scale = scale);
         apply_style(main);
 
-        if RegisterHotKey(main, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) == 0 {
-            MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）", fr: "Alt+Espace est déjà utilisé (le lanceur est-il déjà en cours d’exécution ?)")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
-            return;
-        }
+        configure_search_hotkey(main);
         load_mods(main);
         run_startups(&st(|s| s.mods.clone()));
         // SearchHost is started by svchost as a packaged app, which ignores the IFEO block the installer sets: end it whenever it appears.

@@ -67,6 +67,21 @@ impl Journal {
         run("sc.exe", &["config", name, "start=", mode])
     }
 
+    /// Re-enable Windows Search while keeping the file launcher installed.
+    /// Keep the journal so that reinstall and uninstall still see the original settings.
+    pub(crate) fn restore_search(&self) -> Result<(), String> {
+        for entry in self.entries()?.iter().rev() {
+            match entry {
+                Entry::Svc { name, .. } if name == "WSearch" => restore(entry)?,
+                Entry::Reg { key, name, .. } if key == SH_KEY && name == "Debugger"
+                    && reg_get(key, name).is_some_and(|(_, v)| v.eq_ignore_ascii_case("cmd.exe /c exit")) => restore(entry)?,
+                Entry::Reg { key, name, .. } if key == SB_KEY && name == "SearchboxTaskbarMode" => restore(entry)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Puts everything back, newest first. The journal is deleted only when every entry was restored, so a retry can finish.
     pub(crate) fn undo(&self) -> Result<(), String> {
         let errs: Vec<String> = self.entries()?.iter().rev().filter_map(|e| restore(e).err()).collect();

@@ -91,6 +91,13 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     if !rx_dir().join("rust-explorer.exe").is_file() {
         winrust_common::settings::ensure_explorer_shell(); // with rust-explorer still there, rs-shell keeps the session
     }
+    if prog_dir().join("rs.exe").is_file() {
+        soft("Windows Search", journal().and_then(|j| j.restore_search()));
+        let k = svc_key("WSearch");
+        if svc_mode(reg_dword(&k, "Start"), reg_dword(&k, "DelayedAutostart")).is_some_and(|m| m.ends_with("auto")) {
+            let _ = run("sc.exe", &["start", "WSearch"]);
+        }
+    }
     let _ = fs::remove_dir_all(bar_dir());
     cleaner_release(tm_dir().join("rtaskmgr-win32.exe").is_file());
     r
