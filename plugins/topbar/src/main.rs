@@ -1365,12 +1365,26 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4);
     let mut cls = [0u16; 32];
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32) as usize;
-    let ours = String::from_utf16_lossy(&cls[..n]) == "topbar";
-    let skipped = SKIP.with_borrow(|s| s.contains(&h));
-    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && app_style(ex) && !skipped {
+    let class = String::from_utf16_lossy(&cls[..n]);
+    if IsWindowVisible(h) == 0 || cloaked != 0 || class == "topbar" || !app_style(ex) || SKIP.with_borrow(|s| s.contains(&h)) {
+        return 1;
+    }
+    let titled = GetWindowTextLengthW(h) > 0;
+    let owned = !GetWindow(h, GW_OWNER).is_null();
+    // A game can create a titleless popup and only set a title after switching to windowed mode.
+    // Reuse fullscreen detection for the last active game, including while it is minimized.
+    let fullscreen = !titled && h as isize == FS_WND.get()
+        && GetWindowLongW(h, GWL_STYLE) as u32 & WS_POPUP != 0
+        && !matches!(class.as_str(), "WorkerW" | "Progman" | "Shell_TrayWnd" | "WinRustClip");
+    if task_candidate(ex, owned, titled, fullscreen) {
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
+}
+
+fn task_candidate(ex: u32, owned: bool, titled: bool, fullscreen: bool) -> bool {
+    let explicit = ex & WS_EX_APPWINDOW != 0;
+    (!owned || explicit) && (titled || ((explicit || fullscreen) && ex & WS_EX_NOACTIVATE == 0))
 }
 
 /// Extended styles of a window that gets a button: not a tool window unless it asks for one (WS_EX_APPWINDOW), and never a
@@ -2622,6 +2636,7 @@ unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     // while it comes back, and so does any Direct3D game Windows itself reports as fullscreen.
     let mut quns = 0;
     if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 {
+        if IsIconic(fg) == 0 { FS_WND.set(fg as isize); }
         return Some(m); // QUNS_RUNNING_D3D_FULL_SCREEN
     }
     if IsIconic(fg) != 0 {
@@ -4744,6 +4759,17 @@ mod tests {
         assert!(super::nudged((500, 300), (507, 296), 10)); // the hand on the mouse while typing
         assert!(!super::nudged((500, 300), (512, 300), 10)); // a real move: the pointer picks
         assert!(!super::nudged((500, 300), (500, 280), 10));
+    }
+
+    #[test]
+    fn borderless_apps_can_be_switched_without_listing_hidden_helpers() {
+        use super::{task_candidate, WS_EX_APPWINDOW, WS_EX_NOACTIVATE};
+        assert!(task_candidate(0, false, false, true));
+        assert!(task_candidate(WS_EX_APPWINDOW, true, true, false));
+        assert!(task_candidate(WS_EX_APPWINDOW, false, false, false));
+        assert!(!task_candidate(0, true, true, false));
+        assert!(!task_candidate(0, false, false, false));
+        assert!(!task_candidate(WS_EX_NOACTIVATE, false, false, true));
     }
 
     #[test]
