@@ -65,20 +65,30 @@ fn open(hwnd: HWND, path: &Path) {
 }
 
 fn load(hwnd: HWND) {
+    // Invalidate pending decodes even when deleting the last file.
+    let g = GEN.fetch_add(1, Relaxed).wrapping_add(1);
     let Some(path) = APP.with_borrow_mut(|a| {
+        a.img = None;
         (a.zoom, a.off) = (None, (0.0, 0.0));
         a.small = None;
         a.note = "...".into();
         a.files.get(a.idx).cloned()
     }) else {
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        title(hwnd);
         return;
     };
-    let g = GEN.fetch_add(1, Relaxed) + 1;
     let h = hwnd as isize;
     std::thread::spawn(move || {
         decode::com_init();
         let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
-        unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
+        if GEN.load(Relaxed) != g { return; }
+        let result = Box::into_raw(Box::new((g, r)));
+        unsafe {
+            if PostMessageW(h as HWND, WM_IMG, 0, result as isize) == 0 {
+                drop(Box::from_raw(result));
+            }
+        }
     });
     unsafe { InvalidateRect(hwnd, null(), 0) };
     title(hwnd);
